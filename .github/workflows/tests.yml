@@ -61,4 +61,12 @@ jobs:
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5433/testdb
           SECRET_KEY: ci-only-secret-key
           ENVIRONMENT: test
-        run: pytest -v --tb=short
+        run: |
+          pytest -v --tb=short 2>&1 | tee /tmp/pytest.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(FAILED|ERROR)|failed|passed' /tmp/pytest.log | tail -30 | while IFS= read -r line; do
+              printf '::error::%s\n' "$line"
+            done
+          fi
+          exit "$status"
