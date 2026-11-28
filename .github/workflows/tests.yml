@@ -17,7 +17,7 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: testdb
         ports:
-          - 5432:5432
+          - 5433:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d testdb"
           --health-interval 5s
@@ -37,24 +37,27 @@ jobs:
 
       - name: Wait for PostgreSQL
         env:
-          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/testdb
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5433/testdb
         run: |
           python -c "
           import os, time, psycopg
+          last = None
           for i in range(30):
               try:
                   with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=3):
                       print('PostgreSQL is up'); break
               except Exception as e:
+                  last = repr(e)
                   time.sleep(2)
           else:
-              raise SystemExit('PostgreSQL never became reachable')
+              print(f'::error::PostgreSQL never became reachable: {last}')
+              raise SystemExit(1)
           "
 
       - name: Run pytest
         working-directory: backend
         env:
-          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/testdb
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5433/testdb
           SECRET_KEY: ci-only-secret-key
           ENVIRONMENT: test
         run: pytest -v --tb=short
