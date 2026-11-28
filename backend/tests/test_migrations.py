@@ -29,14 +29,15 @@ EXPECTED_TABLES = {
 }
 
 
-def alembic_config(url: str) -> Config:
+def alembic_config(url) -> Config:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    # render_as_string(hide_password=False): str(url) masks the password as ***
+    cfg.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False))
     return cfg
 
 
-def public_tables(url: str) -> set[str]:
+def public_tables(url) -> set[str]:
     engine = create_engine(url)
     try:
         with engine.connect() as conn:
@@ -48,7 +49,7 @@ def public_tables(url: str) -> set[str]:
         engine.dispose()
 
 
-def exclude_constraints(url: str) -> list[str]:
+def exclude_constraints(url) -> list[str]:
     engine = create_engine(url)
     try:
         with engine.connect() as conn:
@@ -60,9 +61,10 @@ def exclude_constraints(url: str) -> list[str]:
 
 def test_upgrade_head_creates_full_schema_and_downgrade_removes_it():
     base = make_url(get_settings().database_url)
-    maintenance_url = str(base.set(database="postgres"))
+    # keep URL objects: str(url) masks the password as ***
+    maintenance_url = base.set(database="postgres")
     scratch = f"alembic_test_{uuid.uuid4().hex[:12]}"
-    scratch_url = str(base.set(database=scratch))
+    scratch_url = base.set(database=scratch)
 
     admin = create_engine(maintenance_url, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
