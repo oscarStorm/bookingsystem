@@ -2,12 +2,13 @@
 
 from fastapi import FastAPI
 
-from app.api import health
+from app.api import availability, health
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Restaurant Booking System")
     app.include_router(health.router)
+    app.include_router(availability.router)
     return app
 
 
