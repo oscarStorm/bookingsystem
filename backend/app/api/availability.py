@@ -20,6 +20,9 @@ def get_availability(
     party_size: int = Query(..., ge=1),
     db: Session = Depends(get_db),
 ) -> AvailabilityResponse:
+    """Sorted bookable start times (UTC) for a restaurant-local `date` and
+    `party_size`. Closed days and dates outside the booking horizon return
+    an empty slot list; bad input is a 422."""
     restaurant = get_restaurant(db)
     if restaurant is None:
         raise HTTPException(status_code=404, detail="Restaurant is not configured")

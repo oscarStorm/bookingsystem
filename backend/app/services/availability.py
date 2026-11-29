@@ -37,6 +37,8 @@ class ProtectedInterval:
     ends_at: datetime
 
     def overlaps(self, other: "ProtectedInterval") -> bool:
+        """True when the two half-open intervals share time; touching
+        (one starts exactly when the other ends) is NOT an overlap."""
         return self.starts_at < other.ends_at and self.ends_at > other.starts_at
 
 
@@ -105,6 +107,9 @@ def available_slots(
             seatings_by_table[allocation.table_id] = seatings_by_table.get(allocation.table_id, 0) + 1
 
     def table_free(table_id: int, protected: ProtectedInterval) -> bool:
+        """True when the table can take this slot: it still has seatings
+        left this evening AND no active protected interval overlaps the
+        slot's own protected interval."""
         if seatings_by_table.get(table_id, 0) >= rules.max_seatings_per_table:
             return False
         return all(
@@ -114,6 +119,8 @@ def available_slots(
 
     result: list[datetime] = []
     for slot_ref in slots_ref:
+        # A slot is bookable when at least one candidate allocation has
+        # enough capacity and every table in it is free for this slot.
         start_local = evening_start_local + (slot_ref - REFERENCE_MIDNIGHT)
         protected = ProtectedInterval(
             starts_at=start_local.astimezone(timezone.utc),

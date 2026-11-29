@@ -8,15 +8,18 @@ from app.models import BookingRules, OpeningHours, Restaurant, RestaurantTable
 
 
 def get_restaurant(db: Session) -> Restaurant | None:
+    """The single restaurant of the MVP — simply the first row (ADR-0011)."""
     return db.scalar(select(Restaurant).order_by(Restaurant.id))
 
 
 def get_booking_rules(db: Session, restaurant_id: int) -> BookingRules | None:
+    """The restaurant's booking rules row (windows, duration, buffer, caps)."""
     return db.scalar(select(BookingRules).where(BookingRules.restaurant_id == restaurant_id))
 
 
 def get_opening_hours(db: Session, restaurant_id: int, day_of_week: int) -> OpeningHours | None:
-    """day_of_week: 0 = Monday … 6 = Sunday. No row means the weekday is closed."""
+    """Opening hours for one weekday (0 = Monday … 6 = Sunday).
+    No row means the weekday is closed."""
     return db.scalar(
         select(OpeningHours).where(
             OpeningHours.restaurant_id == restaurant_id,
@@ -26,6 +29,7 @@ def get_opening_hours(db: Session, restaurant_id: int, day_of_week: int) -> Open
 
 
 def get_active_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
+    """All tables that can currently be allocated (is_active = true)."""
     return list(
         db.scalars(
             select(RestaurantTable).where(
