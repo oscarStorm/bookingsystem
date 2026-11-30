@@ -4,6 +4,10 @@
 # Local dev database (user-space PostgreSQL install + data dir) — see scripts/db-*.sh
 .pg/
 
+# Local backend run (scripts/api-start.sh writes these) — see scripts/api-*.sh
+.api.pid
+.api.log
+
 # Python
 __pycache__/
 *.py[cod]
