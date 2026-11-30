@@ -4,8 +4,12 @@
 
 **Blocked by:** 02.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Unit tests cover: slot grid generation, derived second window, pair rule, kitchen-cutoff and closing validation, buffer/protected-interval computation, closed-day and horizon filtering, timezone handling
-- [ ] Integration tests: availability shrinks correctly when reservations exist (all sources counted), enclave-combined capacity appears, max-2-seatings per table per evening is enforced
-- [ ] Closed Monday and dates beyond the horizon return no slots
+- [x] Unit tests cover: slot grid generation, derived second window, pair rule, kitchen-cutoff and closing validation, buffer/protected-interval computation, closed-day and horizon filtering, timezone handling
+- [x] Integration tests: availability shrinks correctly when reservations exist (all sources counted), enclave-combined capacity appears, max-2-seatings per table per evening is enforced
+- [x] Closed Monday and dates beyond the horizon return no slots
+
+## Comments
+
+Implemented on branch `ticket/03-seating-model-availability-api`: `services/seating.py` (windows + midnight-anchored slot grid + ADR-0004 validation), `services/allocation.py` (`CandidateAllocation`: singles + same-enclave subsets), `services/availability.py` (`ProtectedInterval`, horizon/closed-day/max-online-party-size filters, buffered protected intervals incl. past-midnight tails, evening seating cap; restaurant-local math, UTC out), `repositories/{restaurant,reservation}_repository.py`, `schemas/availability.py`, and `GET /api/availability` in `api/availability.py`. 44 new tests (74 total), mypy clean; code-review findings (grid anchoring, fetch-window tail, glossary "evening" naming) fixed and covered by regression tests.
