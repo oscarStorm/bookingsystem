@@ -14,6 +14,7 @@ timezone; results are UTC (timestamptz storage).
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -22,10 +23,41 @@ from app.models import BookingRules, Restaurant
 from app.repositories.reservation_repository import get_active_allocations_overlapping
 from app.repositories.restaurant_repository import (
     get_active_tables,
+    get_booking_rules,
     get_opening_hours,
+    get_restaurant,
 )
 from app.services.allocation import candidate_allocations
 from app.services.seating import REFERENCE_MIDNIGHT, generate_slots
+
+
+class RestaurantNotConfiguredError(Exception):
+    """Raised when the single restaurant or its booking rules are missing
+    (ADR-0011). The API layer maps this to HTTP 404."""
+
+
+class Availability(NamedTuple):
+    """Service-level result: the restaurant's timezone plus the bookable
+    start times (UTC). The API layer maps this onto its response DTO."""
+
+    timezone: str
+    slots: list[datetime]
+
+
+def get_availability(
+    db: Session, evening: date, party_size: int, today: date | None = None
+) -> Availability:
+    """Load the restaurant config and compute bookable slots. This is the
+    service entry point the API layer calls — the API never touches
+    repositories directly."""
+    restaurant = get_restaurant(db)
+    if restaurant is None:
+        raise RestaurantNotConfiguredError("Restaurant is not configured")
+    rules = get_booking_rules(db, restaurant.id)
+    if rules is None:
+        raise RestaurantNotConfiguredError("Booking rules are not configured")
+    slots = available_slots(db, restaurant, rules, evening, party_size, today=today)
+    return Availability(timezone=restaurant.timezone, slots=slots)
 
 
 @dataclass(frozen=True)

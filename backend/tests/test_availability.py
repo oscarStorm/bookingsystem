@@ -17,7 +17,12 @@ from app.models import (
     Restaurant,
     RestaurantTable,
 )
-from app.services.availability import ProtectedInterval, available_slots
+from app.services.availability import (
+    ProtectedInterval,
+    RestaurantNotConfiguredError,
+    available_slots,
+    get_availability,
+)
 from conftest import TZ, UTC, local, make_reservation, next_weekday
 
 
@@ -31,6 +36,21 @@ def get_rules(db):
 
 def slots_for(db, evening: date, party_size: int, today: date | None = None) -> list[datetime]:
     return available_slots(db, get_restaurant(db), get_rules(db), evening, party_size, today=today)
+
+
+# --- service entry point (the API layer's only call) -------------------------
+
+
+def test_get_availability_raises_when_restaurant_not_configured(db_session):
+    with pytest.raises(RestaurantNotConfiguredError):
+        get_availability(db_session, next_weekday(1), party_size=2)
+
+
+def test_get_availability_returns_timezone_and_slots(seeded):
+    evening = next_weekday(1)
+    result = get_availability(seeded, evening, party_size=2)
+    assert result.timezone == "Europe/Copenhagen"
+    assert len(result.slots) == 8
 
 
 # --- slot generation, closed days, horizon ---------------------------------
