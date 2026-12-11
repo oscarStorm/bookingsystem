@@ -23,15 +23,16 @@ from app.services.availability import (
     available_slots,
     get_availability,
 )
-from conftest import TZ, UTC, local, make_reservation, next_weekday
-
-
-def get_restaurant(db):
-    return db.scalar(select(Restaurant))
-
-
-def get_rules(db):
-    return db.scalar(select(BookingRules))
+from conftest import (
+    TZ,
+    UTC,
+    get_restaurant,
+    get_rules,
+    local,
+    make_reservation,
+    make_single_table_restaurant,
+    next_weekday,
+)
 
 
 def slots_for(db, evening: date, party_size: int, today: date | None = None) -> list[datetime]:
@@ -183,48 +184,6 @@ def test_reservation_after_midnight_blocks_late_slot(seeded):
 
 
 # --- max seatings per table per evening --------------------------------------
-
-
-def make_single_table_restaurant(
-    db, duration_minutes=15, buffer_minutes=0, capacity=2, max_online_party_size=6,
-    open_t=time(17, 30), kitchen_close_t=time(21, 0), close_t=time(0, 0),
-    first_start=time(17, 30), first_last_start=time(18, 15),
-):
-    """A restaurant with one table, so the seating cap is observable: with
-    duration 15 / buffer 0 the protected intervals of consecutive grid slots
-    do not overlap, and only max_seatings_per_table can block them."""
-    restaurant = Restaurant(name="Tiny", timezone="Europe/Copenhagen", booking_horizon_days=30)
-    db.add(restaurant)
-    db.flush()
-    db.add(
-        BookingRules(
-            restaurant_id=restaurant.id,
-            slot_interval_minutes=15,
-            reservation_duration_minutes=duration_minutes,
-            buffer_minutes=buffer_minutes,
-            max_online_party_size=max_online_party_size,
-            first_seating_start=first_start,
-            first_seating_last_start=first_last_start,
-            max_seatings_per_table=2,
-        )
-    )
-    for day in range(1, 7):
-        db.add(
-            OpeningHours(
-                restaurant_id=restaurant.id,
-                day_of_week=day,
-                open_time=open_t,
-                kitchen_close_time=kitchen_close_t,
-                close_time=close_t,
-            )
-        )
-    table = RestaurantTable(
-        restaurant_id=restaurant.id, enclave_id=None, table_number=1,
-        capacity=capacity, allocation_priority=1,
-    )
-    db.add(table)
-    db.commit()
-    return restaurant, table
 
 
 def test_max_two_seatings_per_table_per_evening(db_session):

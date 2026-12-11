@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Reservation, ReservationTableAllocation
+from app.models import Reservation, ReservationTableAllocation, RestaurantTable
 
 
 def get_active_allocations_overlapping(
@@ -25,5 +25,18 @@ def get_active_allocations_overlapping(
             ReservationTableAllocation.protected_from < until_utc,
             ReservationTableAllocation.protected_until > from_utc,
         )
+    )
+    return list(db.execute(stmt).all())
+
+
+def get_allocations_for_reservation(
+    db: Session, reservation_id: int
+) -> list[tuple[ReservationTableAllocation, RestaurantTable]]:
+    """A reservation's allocation rows joined with their tables (for responses)."""
+    stmt = (
+        select(ReservationTableAllocation, RestaurantTable)
+        .join(RestaurantTable, ReservationTableAllocation.table_id == RestaurantTable.id)
+        .where(ReservationTableAllocation.reservation_id == reservation_id)
+        .order_by(RestaurantTable.table_number)
     )
     return list(db.execute(stmt).all())

@@ -24,8 +24,9 @@ def read_availability(
 ) -> AvailabilityResponse:
     """Sorted bookable start times (UTC) for a restaurant-local `date` and
     `party_size`. Closed days and dates outside the booking horizon return
-    an empty slot list; bad input is a 422; no configured restaurant is a 404.
-    All real work happens in the service layer — the API only does HTTP."""
+    an empty slot list; invalid input is a 400 (with field errors); no
+    configured restaurant is a 404. All real work happens in the service
+    layer — the API only does HTTP."""
     try:
         result = get_availability(db, evening=day, party_size=party_size)
     except RestaurantNotConfiguredError as exc:

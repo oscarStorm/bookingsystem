@@ -4,8 +4,12 @@
 
 **Blocked by:** 03.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Integration: creation persists the reservation and its allocation rows; token-based cancellation frees capacity immediately
-- [ ] Concurrency: two simultaneous bookings for the same table/slot → exactly one 201 and one 409 with alternative slots; simultaneous cancels are safe
-- [ ] E2E: customer books → on-screen confirmation with cancellation link → self-cancel via token; invalid input → 400 with field errors
+- [x] Integration: creation persists the reservation and its allocation rows; token-based cancellation frees capacity immediately
+- [x] Concurrency: two simultaneous bookings for the same table/slot → exactly one 201 and one 409 with alternative slots; simultaneous cancels are safe
+- [x] E2E: customer books → on-screen confirmation with cancellation link → self-cancel via token; invalid input → 400 with field errors
+
+## Comments
+
+Implemented on branch `ticket/04-online-booking-self-cancel`: `services/booking.py` (create_reservation with ADR-0002 txn: sorted FOR UPDATE table locks, re-validation under lock, EXCLUDE violation -> 409 with alternative slots; allocator picks min (unused capacity, summed allocation_priority); cancel_reservation_by_token frees capacity by deactivating allocation rows, idempotent), `schemas/reservation.py`, `api/reservations.py` (POST /api/reservations -> 201; GET/POST /api/reservations/cancel/{token} public), global RequestValidationError -> 400 handler in main.py, email-validator dependency. Availability service refactored to share EveningContext with the booking path; layering kept strict (api -> services only). 28 new tests (104 total), mypy clean; live smoke-tested via api-start.sh + curl.
