@@ -23,7 +23,16 @@ os.environ.setdefault(
 os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 
 from app.config.settings import get_settings  # noqa: E402
-from app.models import Base, Customer, Reservation, ReservationTableAllocation  # noqa: E402
+from app.models import (  # noqa: E402
+    Base,
+    BookingRules,
+    Customer,
+    OpeningHours,
+    Reservation,
+    ReservationTableAllocation,
+    Restaurant,
+    RestaurantTable,
+)
 
 TZ = ZoneInfo("Europe/Copenhagen")  # the seeded restaurant's timezone
 UTC = timezone.utc
@@ -116,3 +125,77 @@ def seeded(db_session):
 
     seed(db_session, admin_password="test-admin-password")
     return db_session
+
+
+def get_restaurant(db):
+    from sqlalchemy import select
+
+    return db.scalar(select(Restaurant))
+
+
+def get_rules(db):
+    from sqlalchemy import select
+
+    return db.scalar(select(BookingRules))
+
+
+def first_slot_utc(db, evening, party_size: int = 2) -> datetime:
+    """The first bookable slot (UTC) on the given evening for a party size."""
+    from app.services.availability import available_slots
+
+    return available_slots(db, get_restaurant(db), get_rules(db), evening, party_size)[0]
+
+
+def allocation_table_ids(db, reservation_id: int) -> set[int]:
+    """The set of table ids allocated to a reservation."""
+    from sqlalchemy import select
+
+    return {
+        a.table_id
+        for a in db.scalars(
+            select(ReservationTableAllocation).where(
+                ReservationTableAllocation.reservation_id == reservation_id
+            )
+        )
+    }
+
+
+def make_single_table_restaurant(
+    db, duration_minutes=15, buffer_minutes=0, capacity=2, max_online_party_size=6,
+    open_t=time(17, 30), kitchen_close_t=time(21, 0), close_t=time(0, 0),
+    first_start=time(17, 30), first_last_start=time(18, 15),
+):
+    """A restaurant with one table, so allocation/conflict behavior is
+    observable in isolation (used by availability, booking, concurrency tests)."""
+    restaurant = Restaurant(name="Tiny", timezone="Europe/Copenhagen", booking_horizon_days=30)
+    db.add(restaurant)
+    db.flush()
+    db.add(
+        BookingRules(
+            restaurant_id=restaurant.id,
+            slot_interval_minutes=15,
+            reservation_duration_minutes=duration_minutes,
+            buffer_minutes=buffer_minutes,
+            max_online_party_size=max_online_party_size,
+            first_seating_start=first_start,
+            first_seating_last_start=first_last_start,
+            max_seatings_per_table=2,
+        )
+    )
+    for day in range(1, 7):
+        db.add(
+            OpeningHours(
+                restaurant_id=restaurant.id,
+                day_of_week=day,
+                open_time=open_t,
+                kitchen_close_time=kitchen_close_t,
+                close_time=close_t,
+            )
+        )
+    table = RestaurantTable(
+        restaurant_id=restaurant.id, enclave_id=None, table_number=1,
+        capacity=capacity, allocation_priority=1,
+    )
+    db.add(table)
+    db.commit()
+    return restaurant, table

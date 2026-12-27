@@ -1,0 +1,107 @@
+"""Customer write path (ticket 04): create online reservations and the public
+manage-token cancellation endpoints. All real work happens in the service
+layer — the API only does HTTP (params -> service -> DTO -> response)."""
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from app.database.session import get_db
+from app.schemas.reservation import (
+    AllocatedTable,
+    ConflictResponse,
+    ReservationCreate,
+    ReservationResponse,
+)
+from app.services.availability import RestaurantNotConfiguredError
+from app.services.booking import (
+    BookingValidationError,
+    ReservationNotFoundError,
+    ReservationResult,
+    SlotConflictError,
+    cancel_reservation_by_token,
+    create_reservation,
+    get_reservation_by_token,
+    reservation_result,
+)
+
+router = APIRouter(prefix="/api", tags=["reservations"])
+
+
+def to_response(result: ReservationResult) -> ReservationResponse:
+    """Map the service result onto the HTTP response DTO, adding the
+    cancellation link (presentation concern, built here in the API layer)."""
+    return ReservationResponse(
+        id=result.id,
+        starts_at=result.starts_at,
+        ends_at=result.ends_at,
+        party_size=result.party_size,
+        status=result.status,
+        source=result.source,
+        customer_note=result.customer_note,
+        tables=[
+            AllocatedTable(table_id=t.table_id, table_number=t.table_number)
+            for t in result.tables
+        ],
+        manage_token=result.manage_token,
+        cancellation_link=(
+            f"/api/reservations/cancel/{result.manage_token}"
+            if result.manage_token is not None
+            else None
+        ),
+    )
+
+
+@router.post("/reservations", status_code=201, response_model=ReservationResponse)
+def post_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
+    """Create an online reservation: 201 with the reservation, its tables and
+    the manage-token cancellation link; 400 on invalid input (bad email, party
+    size out of range, note too long, unbookable slot, party above the online
+    maximum -> contact-the-restaurant message); 409 with alternative slots on
+    conflict."""
+    try:
+        result = create_reservation(
+            db,
+            name=payload.name,
+            email=payload.email,
+            phone=payload.phone,
+            party_size=payload.party_size,
+            starts_at=payload.starts_at,
+            customer_note=payload.customer_note,
+        )
+    except RestaurantNotConfiguredError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookingValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SlotConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content=ConflictResponse(
+                detail=str(exc), alternative_slots=exc.alternative_slots
+            ).model_dump(mode="json"),
+        )
+    return to_response(result)
+
+
+@router.get("/reservations/cancel/{token}", response_model=ReservationResponse)
+def get_cancellable_reservation(token: uuid.UUID, db: Session = Depends(get_db)):
+    """Public: show the reservation behind a cancellation link (the token is
+    the capability). 404 for unknown tokens."""
+    try:
+        reservation = get_reservation_by_token(db, token)
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return to_response(reservation_result(db, reservation))
+
+
+@router.post("/reservations/cancel/{token}", response_model=ReservationResponse)
+def post_cancel_reservation(token: uuid.UUID, db: Session = Depends(get_db)):
+    """Public self-service cancellation by manage token. Frees the capacity
+    immediately; repeating the cancel is safe (idempotent). 404 unknown token."""
+    try:
+        result = cancel_reservation_by_token(db, token)
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return to_response(result)

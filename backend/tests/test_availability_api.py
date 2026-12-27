@@ -81,12 +81,13 @@ def test_existing_reservation_shrinks_availability_over_http(client, seeded):
     assert len(slots) == 4
 
 
-def test_invalid_params_are_422(client, seeded):
+def test_invalid_params_are_400(client, seeded):
+    # the API contract maps request-validation failures to 400 with field errors
     day = next_weekday(1)
-    assert client.get("/api/availability", params={"date": day.isoformat(), "party_size": 0}).status_code == 422
-    assert client.get("/api/availability", params={"date": "not-a-date", "party_size": 2}).status_code == 422
-    assert client.get("/api/availability", params={"party_size": 2}).status_code == 422
-    assert client.get("/api/availability", params={"date": day.isoformat()}).status_code == 422
+    assert client.get("/api/availability", params={"date": day.isoformat(), "party_size": 0}).status_code == 400
+    assert client.get("/api/availability", params={"date": "not-a-date", "party_size": 2}).status_code == 400
+    assert client.get("/api/availability", params={"party_size": 2}).status_code == 400
+    assert client.get("/api/availability", params={"date": day.isoformat()}).status_code == 400
 
 
 def test_no_restaurant_configured_is_404(client, db_session):

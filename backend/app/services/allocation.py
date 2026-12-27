@@ -11,16 +11,19 @@ from app.models import RestaurantTable
 
 
 class CandidateAllocation(NamedTuple):
-    """A possible set of tables for one reservation, with its combined capacity."""
+    """A possible set of tables for one reservation: combined capacity and
+    the summed allocation_priority (lower = preferred, ADR-0005 tie-breaker)."""
 
     table_ids: frozenset[int]
     capacity: int
+    priority: int
 
 
 def candidate_allocations(tables: Sequence[RestaurantTable]) -> list[CandidateAllocation]:
     """All candidate allocations for the given tables."""
     candidates: list[CandidateAllocation] = [
-        CandidateAllocation(frozenset({table.id}), table.capacity) for table in tables
+        CandidateAllocation(frozenset({table.id}), table.capacity, table.allocation_priority)
+        for table in tables
     ]
     by_enclave: dict[int, list[RestaurantTable]] = {}
     for table in tables:
@@ -31,7 +34,9 @@ def candidate_allocations(tables: Sequence[RestaurantTable]) -> list[CandidateAl
             for combo in combinations(enclave_tables, size):
                 candidates.append(
                     CandidateAllocation(
-                        frozenset(t.id for t in combo), sum(t.capacity for t in combo)
+                        frozenset(t.id for t in combo),
+                        sum(t.capacity for t in combo),
+                        sum(t.allocation_priority for t in combo),
                     )
                 )
     return candidates

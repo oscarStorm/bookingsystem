@@ -1,5 +1,5 @@
-"""Read-only availability computation (ticket 03): which start times on a
-restaurant-local evening can still be booked for a party size.
+"""Read-only availability computation (ticket 03) plus the shared
+evening context that the booking path (ticket 04) re-validates against.
 
 A slot is bookable when at least one candidate allocation (single table or
 same-enclave combination, ADR-0005) has enough combined capacity and every
@@ -12,7 +12,7 @@ intervals on the same table. All slot math happens in the restaurant's local
 timezone; results are UTC (timestamptz storage).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -44,22 +44,6 @@ class Availability(NamedTuple):
     slots: list[datetime]
 
 
-def get_availability(
-    db: Session, evening: date, party_size: int, today: date | None = None
-) -> Availability:
-    """Load the restaurant config and compute bookable slots. This is the
-    service entry point the API layer calls — the API never touches
-    repositories directly."""
-    restaurant = get_restaurant(db)
-    if restaurant is None:
-        raise RestaurantNotConfiguredError("Restaurant is not configured")
-    rules = get_booking_rules(db, restaurant.id)
-    if rules is None:
-        raise RestaurantNotConfiguredError("Booking rules are not configured")
-    slots = available_slots(db, restaurant, rules, evening, party_size, today=today)
-    return Availability(timezone=restaurant.timezone, slots=slots)
-
-
 @dataclass(frozen=True)
 class ProtectedInterval:
     """The per-table interval [start, end + buffer) during which the table is
@@ -74,6 +58,98 @@ class ProtectedInterval:
         return self.starts_at < other.ends_at and self.ends_at > other.starts_at
 
 
+@dataclass
+class EveningContext:
+    """Everything needed to judge slots on one restaurant-local evening:
+    the valid slot starts (UTC), and per-table usage from active reservations."""
+
+    tz: ZoneInfo
+    evening: date
+    rules: BookingRules
+    slots_utc: list[datetime] = field(default_factory=list)
+    protected_by_table: dict[int, list[ProtectedInterval]] = field(default_factory=dict)
+    seatings_by_table: dict[int, int] = field(default_factory=dict)
+
+    @property
+    def duration(self) -> timedelta:
+        return timedelta(minutes=self.rules.reservation_duration_minutes)
+
+    @property
+    def buffer(self) -> timedelta:
+        return timedelta(minutes=self.rules.buffer_minutes)
+
+    def protected_interval_for(self, start_utc: datetime) -> ProtectedInterval:
+        """The buffered protected interval a reservation starting at `start_utc`
+        would occupy on each of its tables."""
+        return ProtectedInterval(starts_at=start_utc, ends_at=start_utc + self.duration + self.buffer)
+
+    def table_free(self, table_id: int, protected: ProtectedInterval) -> bool:
+        """True when the table can take this slot: it still has seatings
+        left this evening AND no active protected interval overlaps the
+        slot's own protected interval."""
+        if self.seatings_by_table.get(table_id, 0) >= self.rules.max_seatings_per_table:
+            return False
+        return all(
+            not protected.overlaps(existing)
+            for existing in self.protected_by_table.get(table_id, [])
+        )
+
+
+def load_evening_context(
+    db: Session,
+    restaurant: Restaurant,
+    rules: BookingRules,
+    evening: date,
+    today: date | None = None,
+) -> EveningContext | None:
+    """Build the EveningContext for a restaurant-local date, or None when the
+    evening is in the past, beyond the booking horizon, or a closed weekday."""
+    tz = ZoneInfo(restaurant.timezone)
+    if today is None:
+        today = datetime.now(tz).date()
+    if evening < today or evening > today + timedelta(days=restaurant.booking_horizon_days):
+        return None
+
+    hours = get_opening_hours(db, restaurant.id, evening.weekday())
+    if hours is None:
+        return None  # closed weekday: no opening_hours row
+
+    ctx = EveningContext(tz=tz, evening=evening, rules=rules)
+
+    evening_start_local = datetime.combine(evening, time.min, tzinfo=tz)
+    slots_ref = generate_slots(rules, hours)
+    ctx.slots_utc = [
+        (evening_start_local + (slot_ref - REFERENCE_MIDNIGHT)).astimezone(timezone.utc)
+        for slot_ref in slots_ref
+    ]
+
+    # Fetch active allocations far enough out to cover every slot's buffered
+    # protected interval, which can extend past midnight when closing is on
+    # the following day (ADR-0004).
+    if slots_ref:
+        query_until_local = (
+            evening_start_local + (slots_ref[-1] - REFERENCE_MIDNIGHT)
+            + ctx.duration + ctx.buffer
+        )
+    else:
+        query_until_local = evening_start_local + timedelta(days=1)
+    rows = get_active_allocations_overlapping(
+        db,
+        restaurant.id,
+        evening_start_local.astimezone(timezone.utc),
+        query_until_local.astimezone(timezone.utc),
+    )
+    for allocation, reservation in rows:
+        ctx.protected_by_table.setdefault(allocation.table_id, []).append(
+            ProtectedInterval(allocation.protected_from, allocation.protected_until)
+        )
+        if reservation.starts_at.astimezone(tz).date() == evening:
+            ctx.seatings_by_table[allocation.table_id] = (
+                ctx.seatings_by_table.get(allocation.table_id, 0) + 1
+            )
+    return ctx
+
+
 def available_slots(
     db: Session,
     restaurant: Restaurant,
@@ -85,22 +161,10 @@ def available_slots(
     """Sorted bookable start times (UTC, tz-aware) for the restaurant-local
     evening `evening`. `today` is injectable for tests; defaults to the
     restaurant's current local date."""
-    tz = ZoneInfo(restaurant.timezone)
-    if today is None:
-        today = datetime.now(tz).date()
-    # Booking horizon, in restaurant-local time; past dates are not bookable.
-    if evening < today or evening > today + timedelta(days=restaurant.booking_horizon_days):
-        return []
-    # Online parties above the configured maximum are not bookable online.
     if party_size > rules.max_online_party_size:
-        return []
-
-    hours = get_opening_hours(db, restaurant.id, evening.weekday())
-    if hours is None:
-        return []  # closed weekday: no opening_hours row
-
-    slots_ref = generate_slots(rules, hours)
-    if not slots_ref:
+        return []  # not bookable online
+    ctx = load_evening_context(db, restaurant, rules, evening, today=today)
+    if ctx is None:
         return []
 
     tables = get_active_tables(db, restaurant.id)
@@ -112,55 +176,30 @@ def available_slots(
     if not candidates:
         return []
 
-    duration = timedelta(minutes=rules.reservation_duration_minutes)
-    buffer = timedelta(minutes=rules.buffer_minutes)
-
-    evening_start_local = datetime.combine(evening, time.min, tzinfo=tz)
-    # Fetch active allocations far enough out to cover every slot's buffered
-    # protected interval, which can extend past midnight when closing is on
-    # the following day (ADR-0004).
-    last_slot_ref = slots_ref[-1]
-    query_until_local = (
-        evening_start_local + (last_slot_ref - REFERENCE_MIDNIGHT) + duration + buffer
-    )
-    rows = get_active_allocations_overlapping(
-        db,
-        restaurant.id,
-        evening_start_local.astimezone(timezone.utc),
-        query_until_local.astimezone(timezone.utc),
-    )
-    protected_by_table: dict[int, list[ProtectedInterval]] = {}
-    seatings_by_table: dict[int, int] = {}
-    for allocation, reservation in rows:
-        protected_by_table.setdefault(allocation.table_id, []).append(
-            ProtectedInterval(allocation.protected_from, allocation.protected_until)
-        )
-        if reservation.starts_at.astimezone(tz).date() == evening:
-            seatings_by_table[allocation.table_id] = seatings_by_table.get(allocation.table_id, 0) + 1
-
-    def table_free(table_id: int, protected: ProtectedInterval) -> bool:
-        """True when the table can take this slot: it still has seatings
-        left this evening AND no active protected interval overlaps the
-        slot's own protected interval."""
-        if seatings_by_table.get(table_id, 0) >= rules.max_seatings_per_table:
-            return False
-        return all(
-            not protected.overlaps(existing)
-            for existing in protected_by_table.get(table_id, [])
-        )
-
     result: list[datetime] = []
-    for slot_ref in slots_ref:
+    for start_utc in ctx.slots_utc:
         # A slot is bookable when at least one candidate allocation has
         # enough capacity and every table in it is free for this slot.
-        start_local = evening_start_local + (slot_ref - REFERENCE_MIDNIGHT)
-        protected = ProtectedInterval(
-            starts_at=start_local.astimezone(timezone.utc),
-            ends_at=start_local.astimezone(timezone.utc) + duration + buffer,
-        )
+        protected = ctx.protected_interval_for(start_utc)
         if any(
-            all(table_free(table_id, protected) for table_id in candidate.table_ids)
+            all(ctx.table_free(table_id, protected) for table_id in candidate.table_ids)
             for candidate in candidates
         ):
-            result.append(protected.starts_at)
+            result.append(start_utc)
     return result
+
+
+def get_availability(
+    db: Session, evening: date, party_size: int, today: date | None = None
+) -> Availability:
+    """Load the restaurant config and compute bookable slots. This is the
+    service entry point the API layer calls — the API never touches
+    repositories directly."""
+    restaurant = get_restaurant(db)
+    if restaurant is None:
+        raise RestaurantNotConfiguredError("Restaurant is not configured")
+    rules = get_booking_rules(db, restaurant.id)
+    if rules is None:
+        raise RestaurantNotConfiguredError("Booking rules are not configured")
+    slots = available_slots(db, restaurant, rules, evening, party_size, today=today)
+    return Availability(timezone=restaurant.timezone, slots=slots)

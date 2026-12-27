@@ -20,3 +20,6 @@ httpx                    # FastAPI TestClient
 
 # Typechecking (run: mypy app from backend/)
 mypy
+
+# EmailStr validation for customer contact input
+email-validator
