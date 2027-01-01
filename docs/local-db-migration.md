@@ -23,8 +23,8 @@ Start the legacy server on **5433** so it can run next to the Compose db on
 ```bash
 .pg/pginstall/bin/pg_ctl -D .pg/data -o "-p 5433 -k .pg/run" -l .pg/postgres-5433.log -w start
 ./scripts/db-export.sh backups/legacy-$(date +%Y%m%d).dump --legacy
-# stop the legacy server again afterwards (data directory untouched):
-.pg/pginstall/bin/pg_ctl -D .pg/data -m fast stop
+# KEEP the legacy server running on 5433 for now — the verification commands in
+# step 3 query it. Stop it only after cutover (step 4).
 ```
 
 `db-export.sh --legacy` reads `LEGACY_PORT` (default 5433), writes a
@@ -74,15 +74,22 @@ docker run --rm --network host -e PGPASSWORD=postgres postgres:16 \
 # the two outputs must be identical
 
 # c) a representative availability query works on the restored copy
+#    (uses a dynamically calculated future bookable date — next Tuesday, since
+#     Monday is closed in the seed; if that is beyond the booking horizon the
+#     app returns no slots, so fall back to the first Tuesday within 30 days)
 (cd backend && DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5434/restore_check \
   .venv/bin/python -c "
-from datetime import date
+from datetime import date, timedelta
 from app.database.session import get_session_factory
 from app.repositories.restaurant_repository import get_booking_rules, get_restaurant
 from app.services.availability import available_slots
 db = get_session_factory()()
-r, rules = get_restaurant(db), get_booking_rules(db, 1)
-print('slots for party 4 on next Tuesday:', len(available_slots(db, r, rules, date(2027, 1, 5), 4)))
+r, rules = get_restaurant(db), get_booking_rules(db, r.id)
+today = date.today()
+d = today + timedelta(days=(1 - today.weekday()) % 7 or 7)  # next Tuesday
+slots = available_slots(db, r, rules, d, 4)
+print(f'slots for party 4 on {d}:', len(slots))
+assert slots, 'expected bookable slots on the restored copy'
 db.close()")
 
 # d) if the source was behind on migrations, apply pending migrations to the copy
@@ -95,23 +102,45 @@ db.close()")
 **Cutover (after the rehearsal verified clean):**
 
 ```bash
-# restore the verified archive into a fresh database INSIDE the Compose instance
+# 1. restore the verified archive into a FRESH database inside the Compose
+#    instance (db-restore.sh refuses existing targets, so use a new name)
 ./scripts/db-restore.sh backups/legacy-*.dump --target-db bookingsystem_migrated
-# verify as in step 3 (use 127.0.0.1:5432 and db bookingsystem_migrated)
-# then either point .env DATABASE_URL at bookingsystem_migrated, or drop + recreate
-# the empty 'bookingsystem' db and restore into it:
-./scripts/db-psql.sh -d postgres -c 'DROP DATABASE bookingsystem;'   # only if it is empty/unneeded
-./scripts/db-psql.sh -d postgres -c 'CREATE DATABASE bookingsystem;'
-./scripts/db-restore.sh backups/legacy-*.dump --target-db bookingsystem
-./scripts/db-seed.sh   # idempotent — fills in demo rows only if missing; never duplicates
+
+# 2. verify the migrated copy as in step 3 (use 127.0.0.1:5432, db bookingsystem_migrated)
+
+# 3. swap names atomically — no drop+recreate, no contradictory restore target:
+./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem RENAME TO bookingsystem_old;'
+./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem_migrated RENAME TO bookingsystem;'
+
+# 4. keep .env consistent: DATABASE_URL and POSTGRES_DB must name the SAME
+#    database after cutover (db-seed.sh refuses to run if they disagree):
+#      POSTGRES_DB=bookingsystem
+#      DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5432/bookingsystem
+
+# 5. run the idempotent seed (fills demo rows only if missing; never duplicates)
+#    and smoke-test the API:
+./scripts/db-seed.sh
+./scripts/api-start.sh && ./scripts/api-availability.sh && ./scripts/api-stop.sh
+
+# 6. only now stop the legacy server (its .pg/data stays intact for rollback):
+.pg/pginstall/bin/pg_ctl -D .pg/data -m fast stop
 ```
 
-**Rollback:** the original `.pg/data` directory and the backup archive are kept
-intact, so rollback = stop the Compose db (`./scripts/db-stop.sh`), restart the
-legacy server on its old port (`.pg/pginstall/bin/pg_ctl -D .pg/data -o "-p 5432 -k .pg/run" -l .pg/postgres.log -w start`),
-and point `.env` back at it. **Beware of writes after cutover:** any reservation
-created in the Compose db after switching is NOT in the legacy copy — export
-again (`db-export.sh`) before rolling back, or those writes are lost.
+**Rollback:** the original `.pg/data` directory, the backup archive, and the
+pre-cutover `bookingsystem_old` database are all kept, so rollback =
+
+```bash
+./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem RENAME TO bookingsystem_new;'
+./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem_old RENAME TO bookingsystem;'
+# .env still says bookingsystem — no change needed; restart the legacy server on
+# 5432 only if you also want to go back to .pg entirely:
+#   .pg/pginstall/bin/pg_ctl -D .pg/data -o "-p 5432 -k .pg/run" -l .pg/postgres.log -w start
+```
+
+**Beware of writes after cutover:** any reservation created in the Compose db
+after switching is NOT in the legacy copy — export again (`db-export.sh`) before
+rolling back, or those writes are lost. Drop `bookingsystem_old` / `bookingsystem_new`
+only after the migration is confirmed good.
 
 **Never** delete `.pg/`, the `backups/` archive, or the `bookingsystem_pgdata`
 volume (`docker compose down -v`) until the migration is confirmed good.

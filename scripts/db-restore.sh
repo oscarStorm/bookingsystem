@@ -69,6 +69,7 @@ fi
 # — so a stray POSTGRES_PORT can never silently redirect the restore at another
 # local PostgreSQL server.
 if [ "$HOST_ARG" = "0" ] && [ "$PORT_ARG" = "0" ]; then
+  require_compose_host
   if ! docker port "$DB_CONTAINER" 2>/dev/null | grep -qE "127\.0\.0\.1:${POSTGRES_PORT}( |$)"; then
     echo "error: POSTGRES_PORT=$POSTGRES_PORT is not the port published by the Compose db" >&2
     echo "       container '$DB_CONTAINER'. Refusing to restore against an unexpected target." >&2

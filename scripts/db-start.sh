@@ -7,9 +7,9 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
-# Migrations run against POSTGRES_HOST:PORT — never allow a remote/unexpected
-# host through configuration.
-require_loopback_config
+# Migrations run against POSTGRES_HOST:PORT — must be the exact Compose-published
+# address, never a remote or alternative-loopback host.
+require_compose_host
 require_docker
 check_port_conflict
 

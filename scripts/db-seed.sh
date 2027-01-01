@@ -23,6 +23,12 @@ if ! is_loopback_host "$POSTGRES_HOST"; then
   echo "       the local Compose database — refusing to touch an unexpected host." >&2
   exit 1
 fi
+if [ "$POSTGRES_HOST" != "127.0.0.1" ]; then
+  echo "error: POSTGRES_HOST must be exactly 127.0.0.1 (the Compose-published address);" >&2
+  echo "       got '$POSTGRES_HOST'. Alternative loopback addresses could silently" >&2
+  echo "       select another local PostgreSQL server — refusing to seed." >&2
+  exit 1
+fi
 case "$POSTGRES_DB" in
   "" | postgres | template0 | template1)
     echo "error: POSTGRES_DB='$POSTGRES_DB' is not an expected local application database." >&2
@@ -36,6 +42,19 @@ if [ -z "${SEED_ADMIN_PASSWORD:-}" ]; then
   echo "       Set it in the environment or in the gitignored root .env (see .env.example)." >&2
   echo "       The seed refuses to run without it — before any database is contacted." >&2
   exit 1
+fi
+# DATABASE_URL (used by the app) and POSTGRES_DB (used by the seed) must agree —
+# after a cutover they must point at the same database.
+if [ -n "${DATABASE_URL:-}" ]; then
+  url_db="$(python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1].replace("postgresql+psycopg://", "postgres://"))
+print((u.path or "/").lstrip("/"))' "$DATABASE_URL")"
+  if [ "$url_db" != "$POSTGRES_DB" ]; then
+    echo "error: DATABASE_URL points at database '$url_db' but POSTGRES_DB='$POSTGRES_DB'." >&2
+    echo "       Keep them consistent (see .env.example) — refusing to seed." >&2
+    exit 1
+  fi
 fi
 
 # --- from here on we may talk to the local database -------------------------

@@ -78,6 +78,20 @@ require_loopback_config() {
   fi
 }
 
+# Stricter guard for mutation scripts (db-start migrations, db-seed): the host
+# must be exactly the address the Compose db publishes on (127.0.0.1), so an
+# alternative loopback address (127.0.0.2, localhost->::1, ...) can never
+# silently select another local PostgreSQL server.
+require_compose_host() {
+  require_loopback_config
+  if [ "$POSTGRES_HOST" != "127.0.0.1" ]; then
+    echo "error: POSTGRES_HOST must be exactly 127.0.0.1 — the address the Compose db" >&2
+    echo "       publishes on. Got '$POSTGRES_HOST'; other loopback addresses could" >&2
+    echo "       silently target a different local PostgreSQL server." >&2
+    exit 1
+  fi
+}
+
 require_docker() {
   if ! command -v docker >/dev/null 2>&1; then
     echo "error: docker is not installed. Install Docker (Engine + Compose plugin)" >&2
@@ -143,21 +157,24 @@ docker_db_running() {
   docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"
 }
 
-# Strict archive check: returns 0 only if `pg_restore --list` accepts the whole
-# archive (catches invalid AND truncated custom-format dumps). No output pipes
-# in the check itself, so pg_restore's exit status is never masked.
+# Strict archive check: returns 0 only if the archive passes BOTH
+#   1. pg_restore --list            (valid TOC/header)
+#   2. pg_restore --file=/dev/null  (complete read of the whole archive —
+#      catches dumps truncated near the end of their DATA, which --list alone
+#      accepts because it never reads the data blocks)
+# No output pipes in the checks, so pg_restore's exit status is never masked.
 # Uses the compose container when running, a local pg_restore if present,
 # otherwise a throwaway postgres:16 container.
 archive_is_valid() {  # archive_is_valid <dumpfile>
   local f="$1"
   if docker_db_running 2>/dev/null; then
     cat "$f" | "${COMPOSE[@]}" exec -T db sh -c \
-      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc'
+      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1 && pg_restore --file=/dev/null /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc'
   elif command -v pg_restore >/dev/null 2>&1; then
-    pg_restore --list "$f" >/dev/null 2>&1
+    pg_restore --list "$f" >/dev/null 2>&1 && pg_restore --file=/dev/null "$f" >/dev/null 2>&1
   else
     docker run --rm -i postgres:16 sh -c \
-      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc' < "$f"
+      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1 && pg_restore --file=/dev/null /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc' < "$f"
   fi
 }
 
