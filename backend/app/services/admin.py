@@ -119,6 +119,17 @@ def _to_info(db: Session, reservation: Reservation) -> AdminReservationInfo:
     )
 
 
+def _evening_bounds(restaurant, evening: date) -> tuple[datetime, datetime]:
+    """The UTC half-open range [start, next-day start) covering the
+    restaurant-local `evening`."""
+    tz = ZoneInfo(restaurant.timezone)
+    evening_start_local = datetime.combine(evening, time.min, tz)
+    return (
+        evening_start_local.astimezone(timezone.utc),
+        (evening_start_local + timedelta(days=1)).astimezone(timezone.utc),
+    )
+
+
 def _load_staff_restaurant(db: Session, staff: StaffSession):
     restaurant = get_restaurant_by_id(db, staff.restaurant_id)
     if restaurant is None:
@@ -135,14 +146,8 @@ def list_evening_reservations(
     """All reservations starting on the restaurant-local `evening` (any
     status, any source), ordered by start time — the admin overview."""
     restaurant, _rules = _load_staff_restaurant(db, staff)
-    tz = ZoneInfo(restaurant.timezone)
-    evening_start_local = datetime.combine(evening, time.min, tz)
-    reservations = get_reservations_for_evening(
-        db,
-        restaurant.id,
-        evening_start_local.astimezone(timezone.utc),
-        (evening_start_local + timedelta(days=1)).astimezone(timezone.utc),
-    )
+    from_utc, until_utc = _evening_bounds(restaurant, evening)
+    reservations = get_reservations_for_evening(db, restaurant.id, from_utc, until_utc)
     return [_to_info(db, reservation) for reservation in reservations]
 
 
@@ -213,16 +218,13 @@ def create_staff_reservation(
         tables = lock_restaurant_tables(db, restaurant.id)
         # Same consistent lock order as booking (ADR-0002): tables by id,
         # then the evening's active reservations by id.
-        evening_start_local = datetime.combine(evening, time.min, tz)
-        lock_active_reservations_overlapping(
-            db,
-            restaurant.id,
-            evening_start_local.astimezone(timezone.utc),
-            (evening_start_local + timedelta(days=1)).astimezone(timezone.utc),
-        )
+        from_utc, until_utc = _evening_bounds(restaurant, evening)
+        lock_active_reservations_overlapping(db, restaurant.id, from_utc, until_utc)
         # Re-read usage under the locks, then re-validate everything.
         ctx = load_evening_context(db, restaurant, rules, evening)
-        assert ctx is not None  # the day was validated above
+        if ctx is None:  # the day was validated above; defensive re-check under lock
+            db.rollback()
+            raise BookingValidationError("The restaurant is closed on this day or it is outside the booking horizon")
         buffer = ctx.buffer
         ends_at = starts_at + timedelta(minutes=duration)
         protected = ProtectedInterval(starts_at=starts_at, ends_at=ends_at + buffer)
@@ -328,7 +330,8 @@ def cancel_reservation_by_staff(
         raise ReservationNotFoundError("No reservation with this id")
     cancel_reservation(db, reservation)
     fresh = db.scalar(select(Reservation).where(Reservation.id == reservation_id))
-    assert fresh is not None
+    if fresh is None:  # cannot happen: cancel_reservation re-reads under lock
+        raise ReservationNotFoundError("No reservation with this id")
     return _to_info(db, fresh)
 
 

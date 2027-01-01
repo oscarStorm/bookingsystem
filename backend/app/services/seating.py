@@ -16,6 +16,7 @@ REFERENCE_DATE = date(2000, 1, 3)
 REFERENCE_MIDNIGHT = datetime.combine(REFERENCE_DATE, time.min)
 
 MINUTES_PER_DAY = 24 * 60
+SECONDS_PER_DAY = 24 * 60 * 60
 
 
 def minutes_since_midnight(moment: datetime) -> int:
@@ -59,7 +60,7 @@ def slot_is_valid(
     ).total_seconds()
     close_s = (datetime.combine(REFERENCE_DATE, hours.close_time) - REFERENCE_MIDNIGHT).total_seconds()
     if close_s <= open_s:
-        close_s += MINUTES_PER_DAY * 60
+        close_s += SECONDS_PER_DAY
     return open_s <= start_s < kitchen_close_s and start_s < end_s <= close_s
 
 
