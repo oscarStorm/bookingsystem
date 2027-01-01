@@ -21,13 +21,16 @@ def create_app() -> FastAPI:
     async def validation_error_handler(request: Request, exc: RequestValidationError):
         return JSONResponse(status_code=400, content={"detail": jsonable_encoder(exc.errors())})
 
+    settings = get_settings()
     app.add_middleware(
         SessionMiddleware,
-        secret_key=get_settings().secret_key,
+        secret_key=settings.secret_key,
         session_cookie="session",
         max_age=8 * 60 * 60,  # 8 hours
         same_site="lax",
-        https_only=False,  # local dev is plain HTTP; set True behind TLS in prod
+        # Secure cookies automatically in production (served over HTTPS);
+        # local development stays on plain HTTP.
+        https_only=settings.environment == "production",
     )
 
     app.include_router(health.router)

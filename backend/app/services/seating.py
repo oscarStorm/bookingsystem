@@ -46,16 +46,21 @@ def slot_is_valid(
 
     `duration_minutes` overrides the configured duration — used by the staff
     create path, which may override the duration but never the kitchen
-    cutoff or closing time (ticket 06)."""
-    start_m = minutes_since_midnight(start)
+    cutoff or closing time (ticket 06).
+
+    The comparison runs at second precision: a staff start like 20:45:30
+    must not slip past closing through minute truncation (ADR-0004)."""
+    start_s = (start - REFERENCE_MIDNIGHT).total_seconds()
     duration = rules.reservation_duration_minutes if duration_minutes is None else duration_minutes
-    end_m = start_m + duration
-    open_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.open_time))
-    kitchen_close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.kitchen_close_time))
-    close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.close_time))
-    if close_m <= open_m:
-        close_m += MINUTES_PER_DAY
-    return open_m <= start_m < kitchen_close_m and start_m < end_m <= close_m
+    end_s = start_s + duration * 60
+    open_s = (datetime.combine(REFERENCE_DATE, hours.open_time) - REFERENCE_MIDNIGHT).total_seconds()
+    kitchen_close_s = (
+        datetime.combine(REFERENCE_DATE, hours.kitchen_close_time) - REFERENCE_MIDNIGHT
+    ).total_seconds()
+    close_s = (datetime.combine(REFERENCE_DATE, hours.close_time) - REFERENCE_MIDNIGHT).total_seconds()
+    if close_s <= open_s:
+        close_s += MINUTES_PER_DAY * 60
+    return open_s <= start_s < kitchen_close_s and start_s < end_s <= close_s
 
 
 def generate_slots(rules: BookingRules, hours: OpeningHours) -> list[datetime]:

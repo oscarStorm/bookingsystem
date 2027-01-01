@@ -228,8 +228,10 @@ def create_staff_reservation(
         protected = ProtectedInterval(starts_at=starts_at, ends_at=ends_at + buffer)
 
         # Allocation: capacity must fit and every table must be conflict-free
-        # for the buffered protected interval. The max-seatings cap is an
-        # overridable policy here — it is checked below, not during selection.
+        # for the buffered protected interval. Candidates that also satisfy
+        # the max-seatings cap are preferred; a cap-exceeding candidate is
+        # used only when nothing compliant fits (that case requires an
+        # override_reason below).
         feasible = [
             candidate
             for candidate in candidate_allocations(tables)
@@ -245,7 +247,15 @@ def create_staff_reservation(
             raise SlotConflictError(
                 available_slots(db, restaurant, rules, evening, party_size)
             )
-        best = min(feasible, key=lambda c: (c.capacity - party_size, c.priority))
+        compliant = [
+            candidate
+            for candidate in feasible
+            if all(
+                ctx.seatings_by_table.get(table_id, 0) < rules.max_seatings_per_table
+                for table_id in candidate.table_ids
+            )
+        ]
+        best = min(compliant or feasible, key=lambda c: (c.capacity - party_size, c.priority))
 
         # Which online policies does this reservation depart from?
         overrides = (
@@ -333,10 +343,14 @@ def set_locked(
         raise ReservationNotFoundError("No reservation with this id")
     # Consistent lock order (ADR-0002): tables by id, then the reservation row.
     lock_restaurant_tables(db, reservation.restaurant_id)
+    # Re-read under the lock — the row may have been deleted between the
+    # preliminary read and the lock, in which case there is nothing to lock.
     locked_row = db.scalar(
         select(Reservation).where(Reservation.id == reservation.id).with_for_update()
     )
-    assert locked_row is not None
+    if locked_row is None:
+        db.rollback()
+        raise ReservationNotFoundError("No reservation with this id")
     locked_row.is_locked = locked
     db.commit()
     return _to_info(db, locked_row)

@@ -278,11 +278,14 @@ def cancel_reservation(db: Session, reservation: Reservation) -> ReservationResu
     rows (StaleDataError)."""
     # lock all active tables of the restaurant, sorted by id (same as booking)
     lock_restaurant_tables(db, reservation.restaurant_id)
-    # then the reservation row itself, re-read under the lock
+    # then the reservation row itself, re-read under the lock — fresh state;
+    # it may have been deleted between the preliminary read and the lock
     locked = db.scalar(
         select(Reservation).where(Reservation.id == reservation.id).with_for_update()
     )
-    assert locked is not None  # the row was just loaded in this session
+    if locked is None:
+        db.rollback()
+        raise ReservationNotFoundError("No reservation with this id")
     # fresh allocation rows, read under the locks — never cached from before
     allocation_rows = get_allocation_rows(db, locked.id)
 

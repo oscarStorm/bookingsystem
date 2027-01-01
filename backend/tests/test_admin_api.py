@@ -304,6 +304,62 @@ def test_staff_create_cannot_override_closing_time(client, seeded):
     assert client.post("/api/admin/reservations", json=payload).status_code == 400
 
 
+def test_staff_create_closing_time_is_second_precise(client, seeded):
+    evening = next_weekday(1)
+    login(client)
+    # 20:45:30 + 195 min ends at 00:00:30 — 30 seconds past closing: rejected,
+    # even with an override reason (ADR-0004: closing is never overridable)
+    past_closing = staff_payload(
+        evening,
+        starts_at=local(evening, time(20, 45, 30)).isoformat(),
+        duration_minutes=195,
+        override_reason="Long dinner",
+    )
+    assert client.post("/api/admin/reservations", json=past_closing).status_code == 400
+
+    # 20:45:00 + 195 min ends exactly at 00:00 closing: allowed (end <= closing)
+    exact_closing = staff_payload(
+        evening,
+        starts_at=local(evening, time(20, 45)).isoformat(),
+        duration_minutes=195,
+        override_reason="Long dinner",
+    )
+    response = client.post("/api/admin/reservations", json=exact_closing)
+    assert response.status_code == 201
+
+
+def test_staff_create_prefers_seating_compliant_candidate(client, db_session):
+    # table 1 (cap 2) reaches its two-seating limit with later reservations;
+    # table 2 (cap 4) is completely free — a standard party of 2 at 17:30
+    # must get table 2 without any override
+    restaurant = make_restaurant(db_session, [(1, 2, None, 10), (2, 4, None, 20)])
+    make_staff(db_session, restaurant.id)
+    tables = table_ids(db_session, restaurant.id)
+    evening = next_weekday(1)
+    make_reservation(db_session, [tables[1]], local(evening, time(19, 45)), restaurant_id=restaurant.id)
+    make_reservation(
+        db_session, [tables[1]], local(evening, time(22, 0)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,
+    )
+
+    login(client)
+    payload = staff_payload(evening, starts_at=local(evening, time(17, 30)).isoformat(), party_size=2)
+    response = client.post("/api/admin/reservations", json=payload)
+    assert response.status_code == 201  # no override_reason needed
+    assert response.json()["override_reason"] is None
+    assert [t["table_number"] for t in response.json()["tables"]] == [2]
+
+    # when BOTH tables are at the seating limit, the override path still applies
+    make_reservation(db_session, [tables[2]], local(evening, time(19, 45)), restaurant_id=restaurant.id)
+    make_reservation(
+        db_session, [tables[2]], local(evening, time(22, 0)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,
+    )
+    assert client.post("/api/admin/reservations", json=payload).status_code == 400
+    payload["override_reason"] = "Full house, extra seating"
+    assert client.post("/api/admin/reservations", json=payload).status_code == 201
+
+
 def test_staff_create_cannot_override_capacity(client, seeded):
     evening = next_weekday(1)
     login(client)
