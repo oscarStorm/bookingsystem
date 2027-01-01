@@ -54,11 +54,28 @@ compose_db_url() {
   echo "postgresql+psycopg://${u}:${p}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
 }
 
+# Strict loopback check: 127.0.0.0/8 (numeric only), localhost, ::1.
+# `127.*` globbing is NOT enough — 127.example.org must be rejected.
 is_loopback_host() {
-  case "$1" in
-    127.0.0.1 | 127.* | localhost | ::1 | ip6-localhost | ip6-loopback) return 0 ;;
-    *) return 1 ;;
+  local h="$1" a b c
+  case "$h" in
+    localhost | ip6-localhost | ip6-loopback | ::1) return 0 ;;
   esac
+  if [[ "$h" =~ ^127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}" c="${BASH_REMATCH[3]}"
+    (( a <= 255 && b <= 255 && c <= 255 )) && return 0
+  fi
+  return 1
+}
+
+# Guard for any script that may run migrations or seed mutations: the configured
+# database host must be loopback, otherwise abort BEFORE contacting anything.
+require_loopback_config() {
+  if ! is_loopback_host "$POSTGRES_HOST"; then
+    echo "error: POSTGRES_HOST='$POSTGRES_HOST' is not a strict loopback address" >&2
+    echo "       (127.0.0.0/8, localhost, ::1). Local dev scripts never target remote hosts." >&2
+    exit 1
+  fi
 }
 
 require_docker() {
@@ -83,7 +100,7 @@ check_port_conflict() {
   command -v ss >/dev/null 2>&1 || return 0   # no ss -> skip the check
   # Our own container publishing the port is fine.
   if docker ps --format '{{.Ports}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null \
-       | grep -q "127.0.0.1:${port}->"; then
+       | grep -qE "127\.0\.0\.1:${port}(,| |$)"; then
     return 0
   fi
   line="$(ss -ltnp 2>/dev/null | awk -v p=":${port}$" '$4 ~ p {print; exit}')"
@@ -126,12 +143,32 @@ docker_db_running() {
   docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"
 }
 
-# Verify a custom-format dump by listing its TOC through pg_restore --list
-# (reads the archive from stdin; prints the first entries).
-verify_dump() {
-  if docker_db_running; then
-    "${COMPOSE[@]}" exec -T db sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && echo "  ... ($(pg_restore --list /tmp/verify.dump | wc -l) entries total)" && rm -f /tmp/verify.dump'
+# Strict archive check: returns 0 only if `pg_restore --list` accepts the whole
+# archive (catches invalid AND truncated custom-format dumps). No output pipes
+# in the check itself, so pg_restore's exit status is never masked.
+# Uses the compose container when running, a local pg_restore if present,
+# otherwise a throwaway postgres:16 container.
+archive_is_valid() {  # archive_is_valid <dumpfile>
+  local f="$1"
+  if docker_db_running 2>/dev/null; then
+    cat "$f" | "${COMPOSE[@]}" exec -T db sh -c \
+      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc'
+  elif command -v pg_restore >/dev/null 2>&1; then
+    pg_restore --list "$f" >/dev/null 2>&1
   else
-    docker run --rm -i postgres:16 sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && echo "  ... ($(pg_restore --list /tmp/verify.dump | wc -l) entries total)" && rm -f /tmp/verify.dump'
+    docker run --rm -i postgres:16 sh -c \
+      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump >/dev/null 2>&1; rc=$?; rm -f /tmp/v.dump; exit $rc' < "$f"
+  fi
+}
+
+# Human-readable TOC listing for display AFTER archive_is_valid passed.
+list_dump() {  # list_dump <dumpfile>
+  local f="$1"
+  if docker_db_running 2>/dev/null; then
+    cat "$f" | "${COMPOSE[@]}" exec -T db sh -c \
+      'cat > /tmp/v.dump; pg_restore --list /tmp/v.dump > /tmp/v.list; rc=$?; head -5 /tmp/v.list; echo "  ... ($(wc -l < /tmp/v.list) entries total)"; rm -f /tmp/v.dump /tmp/v.list; exit $rc'
+  else
+    pg_restore --list "$f" 2>/dev/null | head -5
+    echo "  ... ($(pg_restore --list "$f" 2>/dev/null | wc -l) entries total)"
   fi
 }

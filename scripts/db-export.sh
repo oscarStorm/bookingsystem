@@ -37,6 +37,12 @@ if [ "$LEGACY" = "1" ]; then
   echo "Exporting legacy .pg database (127.0.0.1:$LEGACY_PORT/$POSTGRES_DB) -> $OUT"
   "$PG_BIN/pg_dump" -h 127.0.0.1 -p "$LEGACY_PORT" -U "$POSTGRES_USER" -Fc --no-owner \
     -d "$POSTGRES_DB" -f "$OUT"
+  if ! "$PG_BIN/pg_restore" --list "$OUT" >/dev/null 2>&1; then
+    echo "error: exported archive FAILED verification (pg_restore --list rejected it)." >&2
+    echo "       Deleting the invalid archive: $OUT" >&2
+    rm -f "$OUT"
+    exit 1
+  fi
   echo "Verifying archive with pg_restore --list:"
   "$PG_BIN/pg_restore" --list "$OUT" | head -5
   echo "  ... ($( "$PG_BIN/pg_restore" --list "$OUT" | wc -l) entries total)"
@@ -49,8 +55,14 @@ else
   echo "Exporting Compose database ($POSTGRES_DB on 127.0.0.1:$POSTGRES_PORT) -> $OUT"
   "${COMPOSE[@]}" exec -T db pg_dump -U "$POSTGRES_USER" -Fc --no-owner -d "$POSTGRES_DB" \
     | cat > "$OUT"
-  echo "Verifying archive with pg_restore --list:"
-  cat "$OUT" | verify_dump
+  echo "Verifying archive with pg_restore --list..."
+  if ! archive_is_valid "$OUT"; then
+    echo "error: exported archive FAILED verification (pg_restore --list rejected it)." >&2
+    echo "       Deleting the invalid archive: $OUT" >&2
+    rm -f "$OUT"
+    exit 1
+  fi
+  list_dump "$OUT"
 fi
 
 echo

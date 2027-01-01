@@ -18,9 +18,9 @@ if [ "$ENVIRONMENT" = "production" ]; then
   exit 1
 fi
 if ! is_loopback_host "$POSTGRES_HOST"; then
-  echo "error: POSTGRES_HOST='$POSTGRES_HOST' is not a loopback address." >&2
-  echo "       The local seed script only targets the local Compose database" >&2
-  echo "       (127.0.0.1 / localhost). Refusing to touch an unexpected host." >&2
+  echo "error: POSTGRES_HOST='$POSTGRES_HOST' is not a strict loopback address" >&2
+  echo "       (127.0.0.0/8, localhost, ::1). The local seed script only targets" >&2
+  echo "       the local Compose database — refusing to touch an unexpected host." >&2
   exit 1
 fi
 case "$POSTGRES_DB" in
@@ -43,6 +43,14 @@ require_docker
 if ! docker_db_running; then
   echo "Database container is not running — starting it: scripts/db-start.sh"
   "$(dirname "${BASH_SOURCE[0]}")/db-start.sh"
+fi
+# The configured port must be the one the Compose db container actually
+# publishes, so a stray POSTGRES_PORT can never silently redirect the seed at
+# another local PostgreSQL instance (e.g. the legacy .pg server).
+if ! docker port "$DB_CONTAINER" 2>/dev/null | grep -qE "127\.0\.0\.1:${POSTGRES_PORT}( |$)"; then
+  echo "error: POSTGRES_PORT=$POSTGRES_PORT is not published by the Compose db container" >&2
+  echo "       '$DB_CONTAINER' (docker port $DB_CONTAINER). Refusing to seed an unexpected target." >&2
+  exit 1
 fi
 wait_for_db 60
 

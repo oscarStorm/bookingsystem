@@ -7,11 +7,12 @@
 #   scripts/db-restore.sh backups/x.dump --target-db restore_check
 #
 # Rehearsal on a different port (recommended before touching real data): start a
-# throwaway PostgreSQL on 5433 and point at it:
-#   docker run --rm -d --name pg-restore-rehearsal -p 127.0.0.1:5433:5432 \
+# throwaway PostgreSQL on 5434 (5433 is reserved for the legacy .pg server) and
+# point at it:
+#   docker run --rm -d --name pg-restore-rehearsal -p 127.0.0.1:5434:5432 \
 #     -e POSTGRES_PASSWORD=postgres postgres:16
 #   scripts/db-restore.sh backups/x.dump --target-db restore_check \
-#     --host 127.0.0.1 --port 5433
+#     --host 127.0.0.1 --port 5434
 #   docker rm -f pg-restore-rehearsal
 #
 # After restoring, apply pending migrations and verify (see docs/local-db-migration.md):
@@ -19,12 +20,12 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
-DUMP=""; TARGET=""; HOST=""; PORT=""
+DUMP=""; TARGET=""; HOST=""; PORT=""; HOST_ARG=0; PORT_ARG=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --target-db) TARGET="${2:?--target-db needs a value}"; shift 2 ;;
-    --host) HOST="${2:?--host needs a value}"; shift 2 ;;
-    --port) PORT="${2:?--port needs a value}"; shift 2 ;;
+    --host) HOST="${2:?--host needs a value}"; HOST_ARG=1; shift 2 ;;
+    --port) PORT="${2:?--port needs a value}"; PORT_ARG=1; shift 2 ;;
     *) DUMP="$1"; shift ;;
   esac
 done
@@ -44,6 +45,17 @@ case "$TARGET" in
   *) echo "error: invalid target db name '$TARGET'" >&2; exit 1 ;;
 esac
 
+# Verify the archive FIRST — abort before creating any database or extension
+# (or contacting any target) if pg_restore --list rejects it (invalid or
+# truncated archive).
+if ! archive_is_valid "$DUMP"; then
+  echo "error: archive verification failed — '$DUMP' is not a valid custom-format dump" >&2
+  echo "       (pg_restore --list rejected it). Aborting BEFORE creating any database." >&2
+  exit 1
+fi
+echo "Archive verified OK (pg_restore --list). First entries:"
+list_dump "$DUMP"
+
 HOST="${HOST:-$POSTGRES_HOST}"
 PORT="${PORT:-$POSTGRES_PORT}"
 
@@ -52,6 +64,17 @@ if ! is_loopback_host "$HOST"; then
   echo "       Restores are for local verification only." >&2
   exit 1
 fi
+# When restoring into the Compose instance (no explicit --host/--port), make
+# sure the configured port is really the one the Compose db container publishes
+# — so a stray POSTGRES_PORT can never silently redirect the restore at another
+# local PostgreSQL server.
+if [ "$HOST_ARG" = "0" ] && [ "$PORT_ARG" = "0" ]; then
+  if ! docker port "$DB_CONTAINER" 2>/dev/null | grep -qE "127\.0\.0\.1:${POSTGRES_PORT}( |$)"; then
+    echo "error: POSTGRES_PORT=$POSTGRES_PORT is not the port published by the Compose db" >&2
+    echo "       container '$DB_CONTAINER'. Refusing to restore against an unexpected target." >&2
+    exit 1
+  fi
+fi
 
 # A throwaway client container uses --network host (Linux), so the loopback
 # $HOST refers to the host itself, where the target port is published.
@@ -59,9 +82,6 @@ USE_COMPOSE=0
 if [ "$HOST" = "$POSTGRES_HOST" ] && [ "$PORT" = "$POSTGRES_PORT" ]; then
   USE_COMPOSE=1
 fi
-
-echo "Verifying archive with pg_restore --list (first entries):"
-cat "$DUMP" | verify_dump
 
 run_sql() {  # run_sql <sql> — inside compose, or via a throwaway client container
   if [ "$USE_COMPOSE" = "1" ]; then
