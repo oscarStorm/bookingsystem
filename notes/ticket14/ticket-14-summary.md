@@ -41,8 +41,9 @@ Local development now runs PostgreSQL 16 in Docker Compose (persistent named vol
 - `db-stop.sh` → volume survives → `db-start.sh` → data intact
 - API: healthy, availability returns 8 slots, POST reservation → 201, cancel by manage token → cancelled; hot reload confirmed via watchfiles log; `api-stop.sh` leaves no processes
 - Port conflict: dummy listener on a spare port → clear error with pid/port + recovery, exit 1, other process untouched
-- Export/restore rehearsal on disposable data (separate port 5433): restore OK, overwrite refused, alembic `0001 (head)` matches, row counts match, availability query returns 8 slots on the restored copy
-- `pytest`: **123 passed** against Docker PostgreSQL (testdb); `mypy`: clean (30 files); all scripts `bash -n` clean
+- Export/restore rehearsal end-to-end on disposable data (throwaway instance on port **5434**; **5433** reserved for legacy export, **5432** Compose): strict verification, restore OK, overwrite refused, alembic `0001 (head)` matches source, row counts identical, availability query returns 8 slots on the restored copy
+- Review round 2 hardening: `archive_is_valid` never masks `pg_restore --list` failures — invalid/truncated archives abort `db-restore.sh` **before any database/extension is created** (verified via `pg_database` unchanged); failed `db-export.sh` deletes the invalid archive and exits nonzero; strict loopback validation rejects `127.example.org`; `db-start.sh` refuses non-loopback `POSTGRES_HOST` before docker; `db-seed.sh` refuses a `POSTGRES_PORT` not published by the Compose container
+- `pytest`: **141 passed** against Docker PostgreSQL (testdb) — incl. 18 new safeguard tests; `mypy`: clean (30 files); all scripts `bash -n` clean
 - Code review (standards + spec axes): findings fixed in a follow-up commit (glossary wording, deduped helpers, maintenance-db guard, arg parsing, SQL quoting)
 
 ## Manual step for you
