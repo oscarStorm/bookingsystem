@@ -1,38 +1,38 @@
 #!/usr/bin/env bash
-# Start the local development PostgreSQL server (pg_ctl), create the app
-# database if missing, and apply Alembic migrations when the backend venv
-# exists. Usage: scripts/db-start.sh
+# Start the local development database: Docker Compose PostgreSQL 16, wait for
+# readiness, then apply Alembic migrations to head when the backend venv exists.
+#
+# Data persists in the named volume `bookingsystem_pgdata` — stopping or
+# recreating the container does NOT delete it. Usage: scripts/db-start.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
-[ -x "$PG_BIN/postgres" ] || install_postgres
-mkdir -p "$PG_RUN"
+# Migrations run against POSTGRES_HOST:PORT — must be the exact Compose-published
+# address, never a remote or alternative-loopback host.
+require_compose_host
+require_docker
+check_port_conflict
 
-if "$PG_BIN/pg_ctl" -D "$PG_DATA" status >/dev/null 2>&1; then
-  echo "PostgreSQL is already running (port $PG_PORT)."
-else
-  if [ ! -f "$PG_DATA/PG_VERSION" ]; then
-    "$PG_BIN/initdb" -D "$PG_DATA" -U "$PG_USER" --auth=trust -E UTF8 >/dev/null
-  fi
-  "$PG_BIN/pg_ctl" -D "$PG_DATA" -o "-p $PG_PORT -k $PG_RUN" -l "$PG_HOME/postgres.log" -w start
-  echo "PostgreSQL started on port $PG_PORT (data dir: $PG_DATA)."
+echo "Starting PostgreSQL 16 (docker compose: service 'db', port $POSTGRES_PORT)..."
+# --wait blocks until the pg_isready healthcheck passes (bounded by timeout).
+if ! timeout 180 "${COMPOSE[@]}" up -d --wait db; then
+  echo "error: 'docker compose up --wait' failed; inspect with: docker compose logs db" >&2
+  exit 1
 fi
-
-if ! "$PG_BIN/psql" -h localhost -p "$PG_PORT" -U "$PG_USER" -d postgres -tc \
-     "SELECT 1 FROM pg_database WHERE datname = '$PG_DB'" | grep -q 1; then
-  "$PG_BIN/psql" -h localhost -p "$PG_PORT" -U "$PG_USER" -d postgres -c "CREATE DATABASE $PG_DB" >/dev/null
-  echo "Created database '$PG_DB'."
-fi
+wait_for_db 60
 
 if [ -x "$ROOT/backend/.venv/bin/alembic" ]; then
-  if [ -f "$ROOT/.env" ]; then set -a; . "$ROOT/.env"; set +a; fi
-  export DATABASE_URL="${DATABASE_URL:-postgresql+psycopg://$PG_USER@localhost:$PG_PORT/$PG_DB}"
-  export SECRET_KEY="${SECRET_KEY:-dev-only-not-a-secret}"
+  export DATABASE_URL="$(compose_db_url)"
+  echo "Applying Alembic migrations (alembic upgrade head)..."
   ( cd "$ROOT/backend" && .venv/bin/alembic upgrade head )
+else
+  echo "note: backend/.venv not found — skipping migrations."
+  echo "      Create it with:  python3 -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt"
 fi
 
 echo
-echo "Browse from your terminal:"
-echo "  psql -h localhost -U $PG_USER -d $PG_DB"
-echo "  scripts/db-psql.sh            # bundled psql wrapper"
-echo "Seed demo data:  scripts/db-seed.sh    Stop: scripts/db-stop.sh"
+echo "PostgreSQL is running:"
+echo "  host 127.0.0.1  port $POSTGRES_PORT  db $POSTGRES_DB  user $POSTGRES_USER"
+echo "  Browse from your terminal:  scripts/db-psql.sh"
+echo "  Seed demo data:             scripts/db-seed.sh"
+echo "  Stop (keeps data):          scripts/db-stop.sh"

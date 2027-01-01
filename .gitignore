@@ -1,7 +1,12 @@
 # Secrets — never commit. Local values live in .env; prod values in the Render dashboard.
 .env
 
-# Local dev database (user-space PostgreSQL install + data dir) — see scripts/db-*.sh
+# Local dev database backups (scripts/db-export.sh) — outside git on purpose.
+backups/
+
+# Legacy local dev database (user-space PostgreSQL install + data dir) from
+# before Docker Compose — kept for the export/migration path, see
+# docs/local-db-migration.md. Never delete without an explicit export.
 .pg/
 
 # Local backend run (scripts/api-start.sh writes these) — see scripts/api-*.sh

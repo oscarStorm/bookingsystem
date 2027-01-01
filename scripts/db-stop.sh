@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Stop the local development PostgreSQL server. Usage: scripts/db-stop.sh
+# Stop the local development database WITHOUT deleting persistent data.
+# The named volume `bookingsystem_pgdata` survives; data is still there after
+# the next scripts/db-start.sh. Usage: scripts/db-stop.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
-if [ ! -f "$PG_DATA/PG_VERSION" ]; then
-  echo "No database initialized at $PG_DATA — nothing to stop."
-  exit 0
+require_docker
+
+if docker_db_running; then
+  "${COMPOSE[@]}" stop db
+  echo "PostgreSQL stopped. Data is preserved in the 'bookingsystem_pgdata' volume."
+  echo "WARNING: 'docker compose down -v' would DELETE that data — do not use it accidentally."
+else
+  echo "Database container is not running — nothing to stop."
 fi
-"$PG_BIN/pg_ctl" -D "$PG_DATA" -m fast stop

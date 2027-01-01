@@ -1,0 +1,44 @@
+# Local development database for the booking system.
+#
+# Default profile runs ONLY PostgreSQL 16 in Docker (the FastAPI app runs on
+# the host via scripts/api-start.sh, using backend/.venv). The `full` profile
+# (app container + db together) is intentionally reserved for ticket 13.
+#
+# Configuration comes from the gitignored root `.env` (see .env.example):
+#   POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB / POSTGRES_PORT
+# Compose reads `.env` in the project root automatically.
+#
+# Data persists in the named volume `pgdata` across `docker compose stop/down`
+# (never use `down -v` unless you really want to delete the data).
+
+services:
+  db:
+    image: postgres:16
+    container_name: bookingsystem-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-bookingsystem}
+    ports:
+      # Loopback only — the database is not exposed to the network.
+      # Override the host port with POSTGRES_PORT in .env if 5432 is taken.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    # The `full` profile (app service built from the root Dockerfile) is added
+    # in ticket 13. Inside that profile the app reaches this service as
+    # host `db`, port 5432 (DATABASE_URL=postgresql+psycopg://...@db:5432/...);
+    # on the host the published 127.0.0.1:$POSTGRES_PORT is used instead.
+    # Do not start the full profile now:
+    #   profiles: ["full"]
+
+volumes:
+  pgdata:
+    name: bookingsystem_pgdata

@@ -10,7 +10,9 @@
 # The backend must be running, e.g.:
 #   cd backend && set -a && . ../.env && set +a && .venv/bin/uvicorn app.main:app --port 8000
 #
-# BASE_URL overrides the target, default http://localhost:8000
+# BASE_URL overrides the target, default http://localhost:8000 — which works
+# both in host-dev mode (uvicorn on the host) and in the full-stack Compose
+# mode (app published on localhost:8000), so no mode switch is needed here.
 set -euo pipefail
 
 DATE="${1:-$(date -d 'next tuesday' +%F)}"
