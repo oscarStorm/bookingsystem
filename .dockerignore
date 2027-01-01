@@ -1,0 +1,21 @@
+# Keep secrets, local databases, backups, virtualenvs and git metadata out of
+# any Docker build context (the root context is used by the app image in ticket 13).
+.git
+.env
+*.env
+.pg/
+backups/
+.api.pid
+.api.log
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+node_modules/
+dist/
+notes/
+.scratch/
+docs/
+scripts/
