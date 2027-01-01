@@ -29,6 +29,17 @@ def get_active_allocations_overlapping(
     return list(db.execute(stmt).all())
 
 
+def get_allocation_rows(db: Session, reservation_id: int) -> list[ReservationTableAllocation]:
+    """A reservation's raw allocation rows (for applying reassignment moves)."""
+    return list(
+        db.scalars(
+            select(ReservationTableAllocation).where(
+                ReservationTableAllocation.reservation_id == reservation_id
+            )
+        ).all()
+    )
+
+
 def get_allocations_for_reservation(
     db: Session, reservation_id: int
 ) -> list[tuple[ReservationTableAllocation, RestaurantTable]]:

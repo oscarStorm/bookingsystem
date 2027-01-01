@@ -112,7 +112,7 @@ def test_party_of_six_needs_enclave_combination(seeded):
 
 def test_single_reservation_on_enclave_table_shrinks_only_combined_capacity(seeded):
     evening = next_weekday(1)
-    make_reservation(seeded, [3], local(evening, time(17, 30)))  # one Enclave-1 table
+    make_reservation(seeded, [3], local(evening, time(17, 30)), is_locked=True)  # one Enclave-1 table
     # party 6 needs all three Enclave-1 tables: the whole first window is gone,
     # the second window (19:45+) does not overlap the protected interval
     party6 = slots_for(seeded, evening, party_size=6)
@@ -126,7 +126,7 @@ def test_single_reservation_on_enclave_table_shrinks_only_combined_capacity(seed
 @pytest.mark.parametrize("source", ["online", "phone", "walk_in"])
 def test_reservations_from_every_source_count(seeded, source):
     evening = next_weekday(1)
-    make_reservation(seeded, [3], local(evening, time(17, 30)), source=source)
+    make_reservation(seeded, [3], local(evening, time(17, 30)), source=source, is_locked=True)
     party6 = slots_for(seeded, evening, party_size=6)
     assert local(evening, time(17, 30)).astimezone(UTC) not in party6
 
@@ -166,7 +166,7 @@ def test_buffer_extends_the_protected_interval(seeded):
 def test_larger_buffer_blocks_the_next_slot(seeded):
     evening = next_weekday(1)
     # protected [17:30, 20:00) with a 30-min buffer: 19:45 now overlaps
-    make_reservation(seeded, [3], local(evening, time(17, 30)), buffer_minutes=30)
+    make_reservation(seeded, [3], local(evening, time(17, 30)), buffer_minutes=30, is_locked=True)
     assert local(evening, time(19, 45)).astimezone(UTC) not in slots_for(seeded, evening, party_size=6)
 
 
@@ -177,7 +177,7 @@ def test_reservation_after_midnight_blocks_late_slot(seeded):
     table3 = seeded.scalar(select(RestaurantTable).where(RestaurantTable.table_number == 3))
     # 23:00 is not a slot in the seed config, so simulate the tail directly:
     # reserve 19:45 with a long buffer reaching 22:00, then 20:00 overlaps it
-    make_reservation(seeded, [table3.id], local(evening, time(19, 45)), buffer_minutes=135)
+    make_reservation(seeded, [table3.id], local(evening, time(19, 45)), buffer_minutes=135, is_locked=True)
     party6 = slots_for(seeded, evening, party_size=6)
     assert local(evening, time(20, 0)).astimezone(UTC) not in party6
     assert local(evening, time(20, 30)).astimezone(UTC) not in party6

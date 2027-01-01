@@ -18,7 +18,7 @@ from app.services.booking import (
     cancel_reservation_by_token,
     create_reservation,
 )
-from conftest import TZ, UTC, local, make_single_table_restaurant, next_weekday
+from conftest import TZ, UTC, local, make_restaurant, make_reservation, make_single_table_restaurant, next_weekday
 
 
 @pytest.fixture()
@@ -105,3 +105,42 @@ def test_simultaneous_cancels_are_safe(single_table):
             select(ReservationTableAllocation).where(ReservationTableAllocation.is_active.is_(True))
         ).all()
         assert active == []  # capacity freed exactly once
+
+
+def test_booking_while_reassignment_needed_exactly_one_winner(db_session, db_engine):
+    # Floor plan: T1 cap 4; enclave {T2,T3} cap 2 each. Two movable party-2
+    # reservations sit on T1 and T2 at the slot, so a party-4 booking needs a
+    # reassignment plan. Two threads race for it: exactly one may win.
+    restaurant = make_restaurant(db_session, [(1, 4, None, 1), (2, 2, 1, 20), (3, 2, 1, 21)])
+    evening = next_weekday(1)
+    with Session(bind=db_engine) as s:
+        rules = s.scalar(select(BookingRules))
+        start = available_slots(s, restaurant, rules, evening, party_size=2)[0]
+        make_reservation(s, [1], local(evening, time(17, 30)), restaurant_id=restaurant.id)
+        make_reservation(s, [2], local(evening, time(17, 30)), restaurant_id=restaurant.id)
+
+    results = []
+    barrier = threading.Barrier(2)
+
+    def book():
+        with Session(bind=db_engine) as s:
+            barrier.wait(timeout=10)
+            try:
+                r = create_reservation(
+                    s, name="R", email="r@example.com", phone="12345678",
+                    party_size=4, starts_at=start,
+                )
+                results.append(("ok", r.id))
+            except SlotConflictError:
+                results.append(("conflict", None))
+
+    threads = [threading.Thread(target=book) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted(r[0] for r in results) == ["conflict", "ok"]
+    with Session(bind=db_engine) as s:
+        # the winner's reservation exists exactly once, on one candidate set
+        assert s.scalar(select(func.count(Reservation.id)).where(Reservation.party_size == 4)) == 1

@@ -26,7 +26,10 @@ from app.models import (
     ReservationTableAllocation,
     RestaurantTable,
 )
-from app.repositories.reservation_repository import get_allocations_for_reservation
+from app.repositories.reservation_repository import (
+    get_allocation_rows,
+    get_allocations_for_reservation,
+)
 from app.repositories.restaurant_repository import (
     get_booking_rules,
     get_restaurant,
@@ -182,11 +185,27 @@ def create_reservation(
         assert ctx is not None  # validated above; reloaded under lock
         protected = ctx.protected_interval_for(starts_at)
         best = _best_candidate(ctx, tables, party_size, protected)
+        plan = None
         if best is None:
-            db.rollback()
-            raise SlotConflictError(
-                available_slots(db, restaurant, rules, evening, party_size)
+            # No conflict-free candidate: try a reassignment plan (ADR-0005).
+            # Still inside the locked transaction, so the plan is re-validated
+            # against the freshest state before anything is applied.
+            from app.services.reassign import find_reassignment_plan
+
+            plan = find_reassignment_plan(
+                ctx, tables, party_size, protected, datetime.now(timezone.utc)
             )
+            if plan is None:
+                db.rollback()
+                raise SlotConflictError(
+                    available_slots(db, restaurant, rules, evening, party_size)
+                )
+            new_table_ids = plan.new_table_ids
+        else:
+            new_table_ids = best.table_ids
+
+        if plan is not None:
+            _apply_moves(db, plan.moves)
 
         ends_at = starts_at + ctx.duration
         customer = Customer(name=name, email=email, phone=phone)
@@ -205,7 +224,7 @@ def create_reservation(
         )
         db.add(reservation)
         db.flush()
-        for table_id in sorted(best.table_ids):
+        for table_id in sorted(new_table_ids):
             db.add(
                 ReservationTableAllocation(
                     reservation_id=reservation.id,
@@ -275,3 +294,27 @@ def _lock_tables_by_id(db: Session, table_ids: list[int]) -> None:
         .order_by(RestaurantTable.id)
         .with_for_update()
     ).all()
+
+
+def _apply_moves(db: Session, moves: dict[int, frozenset[int]]) -> None:
+    """Apply a reassignment plan: allocation rows only. The reservation's id,
+    times, customer and manage token are preserved (ADR-0005/0006); the
+    protected interval is copied unchanged from its existing rows."""
+    for reservation_id, new_table_ids in moves.items():
+        old_rows = get_allocation_rows(db, reservation_id)
+        protected_from = old_rows[0].protected_from
+        protected_until = old_rows[0].protected_until
+        for row in old_rows:
+            db.delete(row)
+        db.flush()
+        for table_id in sorted(new_table_ids):
+            db.add(
+                ReservationTableAllocation(
+                    reservation_id=reservation_id,
+                    table_id=table_id,
+                    protected_from=protected_from,
+                    protected_until=protected_until,
+                    is_active=True,
+                )
+            )
+    db.flush()

@@ -71,7 +71,7 @@ def test_existing_reservation_shrinks_availability_over_http(client, seeded):
     evening = next_weekday(1)
     start_utc = local(evening, time(17, 30)).astimezone(UTC)
     table3 = seeded.scalar(select(RestaurantTable).where(RestaurantTable.table_number == 3))
-    make_reservation(seeded, [table3.id], local(evening, time(17, 30)))
+    make_reservation(seeded, [table3.id], local(evening, time(17, 30)), is_locked=True)
 
     response = client.get("/api/availability", params={"date": evening.isoformat(), "party_size": 6})
     assert response.status_code == 200
