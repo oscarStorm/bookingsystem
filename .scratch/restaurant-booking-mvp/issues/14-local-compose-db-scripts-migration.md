@@ -6,10 +6,14 @@ From `deployment/agent-implementation-guide.md` §2–3. This work proceeds inde
 
 **Blocked by:** None (can start immediately; independent of the SPA).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `docker compose` brings up a fresh seeded demo database on a configurable port; second seed run creates no duplicates; stop/start preserves data; volume survives `db-stop.sh`
-- [ ] Export/restore of a legacy `.pg/data` database is documented and rehearsed on disposable data, with rollback instructions
-- [ ] `db-seed.sh` rejects production-looking targets and missing `SEED_ADMIN_PASSWORD` without contacting them (tested with dummy values)
-- [ ] All `scripts/*.sh` work from a fresh checkout with documented dependency installation
-- [ ] `./scripts/db-start.sh && ./scripts/db-seed.sh && ./scripts/db-seed.sh && ./scripts/api-start.sh && ./scripts/api-availability.sh` passes
+- [x] `docker compose` brings up a fresh seeded demo database on a configurable port; second seed run creates no duplicates; stop/start preserves data; volume survives `db-stop.sh`
+- [x] Export/restore of a legacy `.pg/data` database is documented and rehearsed on disposable data, with rollback instructions
+- [x] `db-seed.sh` rejects production-looking targets and missing `SEED_ADMIN_PASSWORD` without contacting them (tested with dummy values)
+- [x] All `scripts/*.sh` work from a fresh checkout with documented dependency installation
+- [x] `./scripts/db-start.sh && ./scripts/db-seed.sh && ./scripts/db-seed.sh && ./scripts/api-start.sh && ./scripts/api-availability.sh` passes
+
+## Comments
+
+Implemented on branch `ticket/14-local-docker-development`. Root `docker-compose.yml` (db service, postgres:16, named volume `bookingsystem_pgdata`, env credentials, `127.0.0.1:$POSTGRES_PORT`, pg_isready healthcheck; `full` profile reserved for ticket 13). Scripts reworked onto the Compose db with shared `db-common.sh` (env loading where real env wins, URL-encoded psycopg URL built from POSTGRES_*, loopback/port-conflict checks). `db-seed.sh` guards (production env, non-loopback host, maintenance db names, missing SEED_ADMIN_PASSWORD) fire before any contact — covered by 7 tests in `tests/test_scripts_seed_guard.py`. `api-start.sh` runs uvicorn with `--reload`; `api-stop.sh` kills the reloader process group. `db-export.sh`/`db-restore.sh` implement the opt-in legacy `.pg` migration path (custom-format dump to gitignored `backups/`, `pg_restore --list` verification, restore only into a fresh isolated db, rehearsed on a throwaway instance on port 5433 with matching alembic revision, row counts and availability query). Docs: README local-dev guide + `docs/local-db-migration.md` runbook with rollback. Verified live on Docker: compose up healthy, seed x2 idempotent (1/7/2/1/6/1), persistence across stop/start, API 201 booking + token cancel, hot reload, port-conflict report. 123 tests pass against Docker PostgreSQL; mypy clean.

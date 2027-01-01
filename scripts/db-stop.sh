@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
 require_docker
 
-if docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"; then
+if docker_db_running; then
   "${COMPOSE[@]}" stop db
   echo "PostgreSQL stopped. Data is preserved in the 'bookingsystem_pgdata' volume."
   echo "WARNING: 'docker compose down -v' would DELETE that data — do not use it accidentally."

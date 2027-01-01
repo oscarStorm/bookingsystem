@@ -37,6 +37,12 @@ if [ ! -f "$DUMP" ]; then
   echo "error: dump file not found: $DUMP" >&2
   exit 1
 fi
+case "$TARGET" in
+  [A-Za-z_]*)
+    case "$TARGET" in *[!A-Za-z0-9_]*) echo "error: invalid target db name '$TARGET'" >&2; exit 1 ;; esac
+    ;;
+  *) echo "error: invalid target db name '$TARGET'" >&2; exit 1 ;;
+esac
 
 HOST="${HOST:-$POSTGRES_HOST}"
 PORT="${PORT:-$POSTGRES_PORT}"
@@ -55,8 +61,7 @@ if [ "$HOST" = "$POSTGRES_HOST" ] && [ "$PORT" = "$POSTGRES_PORT" ]; then
 fi
 
 echo "Verifying archive with pg_restore --list (first entries):"
-cat "$DUMP" | "${COMPOSE[@]}" exec -T db sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && rm -f /tmp/verify.dump' 2>/dev/null \
-  || docker run --rm -i postgres:16 sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && rm -f /tmp/verify.dump' < "$DUMP"
+cat "$DUMP" | verify_dump
 
 run_sql() {  # run_sql <sql> — inside compose, or via a throwaway client container
   if [ "$USE_COMPOSE" = "1" ]; then
@@ -81,13 +86,12 @@ restore_dump() {  # restore_dump — reads the dump from stdin
 # Refuse to overwrite: the target database must not exist.
 if run_sql "SELECT 1 FROM pg_database WHERE datname = '$TARGET'" | grep -q 1; then
   echo "error: database '$TARGET' already exists on $HOST:$PORT — refusing to overwrite it." >&2
-  echo "       Drop it manually first if it is disposable:  DROP DATABASE $TARGET;" >&2
+  echo "       Drop it manually first if it is disposable:  DROP DATABASE \"$TARGET\";" >&2
   exit 1
 fi
 
 echo "Creating fresh database '$TARGET' on $HOST:$PORT ..."
-run_sql "CREATE DATABASE $TARGET"
-run_sql "CREATE EXTENSION IF NOT EXISTS btree_gist" >/dev/null 2>&1 || true  # per-db below
+run_sql "CREATE DATABASE \"$TARGET\""
 if [ "$USE_COMPOSE" = "1" ]; then
   compose_psql -d "$TARGET" -c "CREATE EXTENSION IF NOT EXISTS btree_gist"
 else

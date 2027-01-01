@@ -120,3 +120,18 @@ wait_for_db() {
 compose_psql() {
   "${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$@"
 }
+
+# True if the compose db container is currently running.
+docker_db_running() {
+  docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"
+}
+
+# Verify a custom-format dump by listing its TOC through pg_restore --list
+# (reads the archive from stdin; prints the first entries).
+verify_dump() {
+  if docker_db_running; then
+    "${COMPOSE[@]}" exec -T db sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && echo "  ... ($(pg_restore --list /tmp/verify.dump | wc -l) entries total)" && rm -f /tmp/verify.dump'
+  else
+    docker run --rm -i postgres:16 sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && echo "  ... ($(pg_restore --list /tmp/verify.dump | wc -l) entries total)" && rm -f /tmp/verify.dump'
+  fi
+}

@@ -23,6 +23,14 @@ if ! is_loopback_host "$POSTGRES_HOST"; then
   echo "       (127.0.0.1 / localhost). Refusing to touch an unexpected host." >&2
   exit 1
 fi
+case "$POSTGRES_DB" in
+  "" | postgres | template0 | template1)
+    echo "error: POSTGRES_DB='$POSTGRES_DB' is not an expected local application database." >&2
+    echo "       The local seed script only targets the Compose app database" >&2
+    echo "       (default 'bookingsystem'), never a maintenance database." >&2
+    exit 1
+    ;;
+esac
 if [ -z "${SEED_ADMIN_PASSWORD:-}" ]; then
   echo "error: SEED_ADMIN_PASSWORD is not set." >&2
   echo "       Set it in the environment or in the gitignored root .env (see .env.example)." >&2
@@ -32,7 +40,7 @@ fi
 
 # --- from here on we may talk to the local database -------------------------
 require_docker
-if ! docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"; then
+if ! docker_db_running; then
   echo "Database container is not running — starting it: scripts/db-start.sh"
   "$(dirname "${BASH_SOURCE[0]}")/db-start.sh"
 fi

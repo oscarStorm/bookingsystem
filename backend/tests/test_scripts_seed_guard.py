@@ -68,6 +68,13 @@ def test_seed_rejects_missing_admin_password() -> None:
     assert "SEED_ADMIN_PASSWORD" in result.stderr
 
 
+def test_seed_rejects_maintenance_database() -> None:
+    for db in ("postgres", "template0", "template1"):
+        result = run_seed({**BASE_ENV, "POSTGRES_DB": db})
+        assert result.returncode == 1, db
+        assert "not an expected local application database" in result.stderr
+
+
 def test_seed_rejects_empty_admin_password() -> None:
     result = run_seed({**BASE_ENV, "SEED_ADMIN_PASSWORD": ""})
     assert result.returncode == 1

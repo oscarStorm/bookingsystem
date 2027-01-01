@@ -6,7 +6,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
 require_docker
-if ! docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"; then
+if ! docker_db_running; then
   echo "error: the database container is not running — start it first: scripts/db-start.sh" >&2
   exit 1
 fi

@@ -13,9 +13,13 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/db-common.sh"
 
-OUT="${1:-}"; LEGACY=0
+OUT=""; LEGACY=0
 for arg in "$@"; do
-  case "$arg" in --legacy) LEGACY=1 ;; esac
+  case "$arg" in
+    --legacy) LEGACY=1 ;;
+    -*) echo "error: unknown option: $arg" >&2; exit 1 ;;
+    *) OUT="$arg" ;;
+  esac
 done
 if [ -z "$OUT" ]; then
   mkdir -p "$ROOT/backups"
@@ -38,7 +42,7 @@ if [ "$LEGACY" = "1" ]; then
   echo "  ... ($( "$PG_BIN/pg_restore" --list "$OUT" | wc -l) entries total)"
 else
   require_docker
-  if ! docker ps --format '{{.Names}}' --filter "name=^${DB_CONTAINER}$" 2>/dev/null | grep -q "^${DB_CONTAINER}$"; then
+  if ! docker_db_running; then
     echo "error: the database container is not running — start it first: scripts/db-start.sh" >&2
     exit 1
   fi
@@ -46,7 +50,7 @@ else
   "${COMPOSE[@]}" exec -T db pg_dump -U "$POSTGRES_USER" -Fc --no-owner -d "$POSTGRES_DB" \
     | cat > "$OUT"
   echo "Verifying archive with pg_restore --list:"
-  cat "$OUT" | "${COMPOSE[@]}" exec -T db sh -c 'cat > /tmp/verify.dump && pg_restore --list /tmp/verify.dump | head -5 && echo "  ... ($(pg_restore --list /tmp/verify.dump | wc -l) entries total)" && rm -f /tmp/verify.dump'
+  cat "$OUT" | verify_dump
 fi
 
 echo

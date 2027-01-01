@@ -3,7 +3,7 @@
 Ticket 14 replaced the user-space PostgreSQL under `.pg/` with a Docker Compose
 `postgres:16` service and a named volume (`bookingsystem_pgdata`). **Nothing in
 `.pg/` is deleted or modified** by the new scripts. If you have existing
-bookings in `.pg/data` and want to move them into the Compose database, use the
+reservations in `.pg/data` and want to move them into the Compose database, use the
 opt-in export/restore procedure below. It is rehearsed on disposable data —
 never run it against production.
 
@@ -74,7 +74,7 @@ docker exec pg-restore-rehearsal ... # or set DATABASE_URL and run alembic upgra
   `./scripts/db-seed.sh` only if the copy lacks the demo rows.
 - **Rollback:** the original `.pg/data` directory and the backup archive are
   kept intact, so rollback = stop Compose db, restart the legacy server on its
-  old port, point `.env` back. **Beware of writes after cutover:** any booking
+  old port, point `.env` back. **Beware of writes after cutover:** any reservation
   created in the Compose db after switching is NOT in the legacy copy — export
   again before rolling back, or those writes are lost.
 - **Never** delete `.pg/`, the `backups/` archive, or the `bookingsystem_pgdata`
