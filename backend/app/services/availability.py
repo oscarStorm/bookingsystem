@@ -14,8 +14,11 @@ timezone; results are UTC (timestamptz storage).
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from app.services.reassign import ExistingReservation
 
 from sqlalchemy.orm import Session
 
@@ -69,6 +72,7 @@ class EveningContext:
     slots_utc: list[datetime] = field(default_factory=list)
     protected_by_table: dict[int, list[ProtectedInterval]] = field(default_factory=dict)
     seatings_by_table: dict[int, int] = field(default_factory=dict)
+    existing_reservations: list["ExistingReservation"] = field(default_factory=list)
 
     @property
     def duration(self) -> timedelta:
@@ -147,6 +151,10 @@ def load_evening_context(
             ctx.seatings_by_table[allocation.table_id] = (
                 ctx.seatings_by_table.get(allocation.table_id, 0) + 1
             )
+    # local import: reassign.py imports ProtectedInterval/EveningContext from here
+    from app.services.reassign import build_existing_reservations
+
+    ctx.existing_reservations = build_existing_reservations(rows, evening, tz)
     return ctx
 
 
@@ -177,6 +185,7 @@ def available_slots(
         return []
 
     result: list[datetime] = []
+    now = datetime.now(timezone.utc)
     for start_utc in ctx.slots_utc:
         # A slot is bookable when at least one candidate allocation has
         # enough capacity and every table in it is free for this slot.
@@ -185,6 +194,13 @@ def available_slots(
             all(ctx.table_free(table_id, protected) for table_id in candidate.table_ids)
             for candidate in candidates
         ):
+            result.append(start_utc)
+            continue
+        # Otherwise simulate a reassignment plan (ADR-0005): may report the
+        # slot bookable, but never applies anything — this is a read path.
+        from app.services.reassign import find_reassignment_plan
+
+        if find_reassignment_plan(ctx, tables, party_size, protected, now) is not None:
             result.append(start_utc)
     return result
 

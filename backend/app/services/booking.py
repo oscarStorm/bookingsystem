@@ -11,7 +11,7 @@ locked transaction and frees capacity by deactivating the allocation rows.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -26,7 +26,11 @@ from app.models import (
     ReservationTableAllocation,
     RestaurantTable,
 )
-from app.repositories.reservation_repository import get_allocations_for_reservation
+from app.repositories.reservation_repository import (
+    get_allocation_rows,
+    get_allocations_for_reservation,
+    lock_active_reservations_overlapping,
+)
 from app.repositories.restaurant_repository import (
     get_booking_rules,
     get_restaurant,
@@ -177,16 +181,42 @@ def create_reservation(
 
     try:
         tables = _lock_tables(db, restaurant.id)
+        # Consistent lock order (ADR-0002): tables by id, then the evening's
+        # active reservations by id — the same order cancellation uses, so
+        # booking vs. cancel/reassignment can never deadlock.
+        evening_start_local = datetime.combine(evening, time.min, tz)
+        lock_active_reservations_overlapping(
+            db,
+            restaurant.id,
+            evening_start_local.astimezone(timezone.utc),
+            (evening_start_local + timedelta(days=1)).astimezone(timezone.utc),
+        )
         # Re-read usage after acquiring the locks, then re-validate everything.
         ctx = load_evening_context(db, restaurant, rules, evening)
         assert ctx is not None  # validated above; reloaded under lock
         protected = ctx.protected_interval_for(starts_at)
         best = _best_candidate(ctx, tables, party_size, protected)
+        plan = None
         if best is None:
-            db.rollback()
-            raise SlotConflictError(
-                available_slots(db, restaurant, rules, evening, party_size)
+            # No conflict-free candidate: try a reassignment plan (ADR-0005).
+            # Still inside the locked transaction, so the plan is re-validated
+            # against the freshest state before anything is applied.
+            from app.services.reassign import find_reassignment_plan
+
+            plan = find_reassignment_plan(
+                ctx, tables, party_size, protected, datetime.now(timezone.utc)
             )
+            if plan is None:
+                db.rollback()
+                raise SlotConflictError(
+                    available_slots(db, restaurant, rules, evening, party_size)
+                )
+            new_table_ids = plan.new_table_ids
+        else:
+            new_table_ids = best.table_ids
+
+        if plan is not None:
+            _apply_moves(db, plan.moves)
 
         ends_at = starts_at + ctx.duration
         customer = Customer(name=name, email=email, phone=phone)
@@ -205,7 +235,7 @@ def create_reservation(
         )
         db.add(reservation)
         db.flush()
-        for table_id in sorted(best.table_ids):
+        for table_id in sorted(new_table_ids):
             db.add(
                 ReservationTableAllocation(
                     reservation_id=reservation.id,
@@ -239,22 +269,27 @@ def get_reservation_by_token(db: Session, token: uuid.UUID) -> Reservation:
 def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationResult:
     """Cancel a reservation by its manage token (public, no account).
     Frees the table capacity in the same transaction; repeating the cancel
-    is safe (idempotent). Raises ReservationNotFoundError for unknown tokens."""
+    is safe (idempotent). Raises ReservationNotFoundError for unknown tokens.
+
+    Locking strategy (consistent with booking, ADR-0002): lock ALL active
+    restaurant tables by id first, then the reservation row FOR UPDATE, and
+    only THEN read the allocation rows — fresh, under the locks. Reading them
+    earlier would race a concurrent reassignment that deletes/re-inserts those
+    rows (StaleDataError)."""
+    # plain read to find the reservation (and its restaurant) — no locks yet
+    preliminary = db.scalar(select(Reservation).where(Reservation.manage_token == token))
+    if preliminary is None:
+        raise ReservationNotFoundError("No reservation found for this cancellation link")
+    # lock all active tables of the restaurant, sorted by id (same as booking)
+    _lock_tables(db, preliminary.restaurant_id)
+    # then the reservation row itself
     reservation = db.scalar(
         select(Reservation).where(Reservation.manage_token == token).with_for_update()
     )
     if reservation is None:
         raise ReservationNotFoundError("No reservation found for this cancellation link")
-
-    allocation_rows = list(
-        db.scalars(
-            select(ReservationTableAllocation).where(
-                ReservationTableAllocation.reservation_id == reservation.id
-            )
-        ).all()
-    )
-    if allocation_rows:
-        _lock_tables_by_id(db, sorted(a.table_id for a in allocation_rows))
+    # fresh allocation rows, read under the locks — never cached from before
+    allocation_rows = get_allocation_rows(db, reservation.id)
 
     if reservation.status != "cancelled":
         reservation.status = "cancelled"
@@ -265,13 +300,25 @@ def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationRes
     return reservation_result(db, reservation)
 
 
-def _lock_tables_by_id(db: Session, table_ids: list[int]) -> None:
-    """Lock specific table rows FOR UPDATE in sorted order (ADR-0002)."""
-    if not table_ids:
-        return
-    db.scalars(
-        select(RestaurantTable)
-        .where(RestaurantTable.id.in_(table_ids))
-        .order_by(RestaurantTable.id)
-        .with_for_update()
-    ).all()
+def _apply_moves(db: Session, moves: dict[int, frozenset[int]]) -> None:
+    """Apply a reassignment plan: allocation rows only. The reservation's id,
+    times, customer and manage token are preserved (ADR-0005/0006); the
+    protected interval is copied unchanged from its existing rows."""
+    for reservation_id, new_table_ids in moves.items():
+        old_rows = get_allocation_rows(db, reservation_id)
+        protected_from = old_rows[0].protected_from
+        protected_until = old_rows[0].protected_until
+        for row in old_rows:
+            db.delete(row)
+        db.flush()
+        for table_id in sorted(new_table_ids):
+            db.add(
+                ReservationTableAllocation(
+                    reservation_id=reservation_id,
+                    table_id=table_id,
+                    protected_from=protected_from,
+                    protected_until=protected_until,
+                    is_active=True,
+                )
+            )
+    db.flush()

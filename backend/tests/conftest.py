@@ -14,7 +14,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 os.environ.setdefault(
@@ -32,6 +32,7 @@ from app.models import (  # noqa: E402
     ReservationTableAllocation,
     Restaurant,
     RestaurantTable,
+    TableEnclave,
 )
 
 TZ = ZoneInfo("Europe/Copenhagen")  # the seeded restaurant's timezone
@@ -59,6 +60,7 @@ def make_reservation(
     party_size: int = 2,
     source: str = "online",
     status: str = "active",
+    is_locked: bool = False,
     restaurant_id: int = 1,
 ) -> Reservation:
     """Persist a reservation with explicit per-table protected intervals
@@ -76,6 +78,7 @@ def make_reservation(
         party_size=party_size,
         status=status,
         source=source,
+        is_locked=is_locked,
         manage_token=uuid.uuid4() if source == "online" else None,
         created_by_staff_id=1 if source != "online" else None,
     )
@@ -158,6 +161,55 @@ def allocation_table_ids(db, reservation_id: int) -> set[int]:
             )
         )
     }
+
+
+def make_restaurant(db, tables, duration_minutes=120, buffer_minutes=15, max_online_party_size=6):
+    """A custom restaurant with the standard demo rules (Tue-Sun 17:30/21:00/00:00,
+    15-min grid, 120/15, windows 17:30-18:15) and the given floor plan.
+    `tables` is a list of (table_number, capacity, enclave_id, allocation_priority)."""
+    restaurant = Restaurant(name="Custom", timezone="Europe/Copenhagen", booking_horizon_days=30)
+    db.add(restaurant)
+    db.flush()
+    db.add(
+        BookingRules(
+            restaurant_id=restaurant.id,
+            slot_interval_minutes=15,
+            reservation_duration_minutes=duration_minutes,
+            buffer_minutes=buffer_minutes,
+            max_online_party_size=max_online_party_size,
+            first_seating_start=time(17, 30),
+            first_seating_last_start=time(18, 15),
+            max_seatings_per_table=2,
+        )
+    )
+    for day in range(1, 7):
+        db.add(
+            OpeningHours(
+                restaurant_id=restaurant.id,
+                day_of_week=day,
+                open_time=time(17, 30),
+                kitchen_close_time=time(21, 0),
+                close_time=time(0, 0),
+            )
+        )
+    for enclave_id in sorted({e for _, _, e, _ in tables if e is not None}):
+        db.add(TableEnclave(restaurant_id=restaurant.id, name=f"Enclave {enclave_id}"))
+    db.flush()
+    enclave_id_map = {
+        e.name: e.id for e in db.scalars(select(TableEnclave).where(TableEnclave.restaurant_id == restaurant.id))
+    }
+    for number, capacity, enclave_id, priority in tables:
+        db.add(
+            RestaurantTable(
+                restaurant_id=restaurant.id,
+                enclave_id=enclave_id_map[f"Enclave {enclave_id}"] if enclave_id is not None else None,
+                table_number=number,
+                capacity=capacity,
+                allocation_priority=priority,
+            )
+        )
+    db.commit()
+    return restaurant
 
 
 def make_single_table_restaurant(

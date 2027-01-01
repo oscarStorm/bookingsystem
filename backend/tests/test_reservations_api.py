@@ -7,12 +7,12 @@ from datetime import datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.database.session import get_db
 from app.main import app
-from app.models import Reservation
-from conftest import TZ, UTC, first_slot_utc, local, next_weekday
+from app.models import Reservation, ReservationTableAllocation
+from conftest import TZ, UTC, first_slot_utc, local, make_reservation, next_weekday
 
 
 @pytest.fixture()
@@ -175,3 +175,24 @@ def test_cancellation_unknown_token_is_404(client, seeded):
 
     assert client.get(f"/api/reservations/cancel/{uuid.uuid4()}").status_code == 404
     assert client.post(f"/api/reservations/cancel/{uuid.uuid4()}").status_code == 404
+
+
+def test_availability_simulates_reassignment_but_get_persists_nothing(client, seeded):
+    evening = next_weekday(1)
+    # two movable party-2 reservations occupy Enclave-1 tables 3 and 4 at 17:30
+    make_reservation(seeded, [3], local(evening, time(17, 30)))
+    make_reservation(seeded, [4], local(evening, time(17, 30)))
+    rows_before = seeded.scalar(select(func.count()).select_from(ReservationTableAllocation))
+
+    # GET availability for party 6: the 17:30 slot is bookable via a SIMULATED
+    # reassignment plan — and no allocation rows changed
+    payload = booking_payload(seeded, evening, party_size=6)
+    slots = client.get("/api/availability", params={"date": evening.isoformat(), "party_size": 6}).json()
+    slot_starts = {datetime.fromisoformat(s) for s in slots["slots"]}
+    assert datetime.fromisoformat(payload["starts_at"]) in slot_starts
+    assert seeded.scalar(select(func.count()).select_from(ReservationTableAllocation)) == rows_before
+
+    # POST actually applies the plan: 201, new reservation on all of Enclave 1
+    created = client.post("/api/reservations", json=payload)
+    assert created.status_code == 201
+    assert len(created.json()["tables"]) == 3
