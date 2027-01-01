@@ -169,7 +169,7 @@ def test_cancel_paused_before_locks_races_reassignment_of_same_reservation(
     main_thread = threading.get_ident()
     cancel_at_lock = threading.Event()
     booking_done = threading.Event()
-    orig_lock_tables = booking_mod._lock_tables
+    orig_lock_tables = booking_mod.lock_restaurant_tables
 
     def hooked_lock_tables(db, restaurant_id):
         # only the CANCEL thread pauses (the booking runs on the main thread)
@@ -178,7 +178,7 @@ def test_cancel_paused_before_locks_races_reassignment_of_same_reservation(
             assert booking_done.wait(timeout=30)
         return orig_lock_tables(db, restaurant_id)
 
-    monkeypatch.setattr(booking_mod, "_lock_tables", hooked_lock_tables)
+    monkeypatch.setattr(booking_mod, "lock_restaurant_tables", hooked_lock_tables)
 
     cancel_outcome = []
 

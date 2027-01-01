@@ -7,8 +7,9 @@ sqlalchemy>=2.0
 alembic                  # migrations; pre-deploy runs `alembic upgrade head`
 psycopg[binary]          # PostgreSQL 16 driver
 
-# Security (ADR-0010: Argon2id password hashes)
+# Security (ADR-0010: Argon2id password hashes, HTTP-only signed cookie session)
 argon2-cffi
+itsdangerous             # cookie signing for Starlette SessionMiddleware
 
 # Config + validation (pydantic-settings loads the gitignored .env itself)
 pydantic

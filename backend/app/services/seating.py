@@ -16,6 +16,7 @@ REFERENCE_DATE = date(2000, 1, 3)
 REFERENCE_MIDNIGHT = datetime.combine(REFERENCE_DATE, time.min)
 
 MINUTES_PER_DAY = 24 * 60
+SECONDS_PER_DAY = 24 * 60 * 60
 
 
 def minutes_since_midnight(moment: datetime) -> int:
@@ -36,19 +37,31 @@ def seating_windows(rules: BookingRules) -> tuple[tuple[datetime, datetime], tup
     )
 
 
-def slot_is_valid(rules: BookingRules, hours: OpeningHours, start: datetime) -> bool:
+def slot_is_valid(
+    rules: BookingRules, hours: OpeningHours, start: datetime, duration_minutes: int | None = None
+) -> bool:
     """ADR-0004: the start must be at or after opening, strictly before the
     kitchen cutoff (applies to all sources), and the reservation's end must
     not pass closing. close_time <= open_time means closing is on the
-    following calendar day (00:00 = next midnight)."""
-    start_m = minutes_since_midnight(start)
-    end_m = start_m + rules.reservation_duration_minutes
-    open_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.open_time))
-    kitchen_close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.kitchen_close_time))
-    close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.close_time))
-    if close_m <= open_m:
-        close_m += MINUTES_PER_DAY
-    return open_m <= start_m < kitchen_close_m and start_m < end_m <= close_m
+    following calendar day (00:00 = next midnight).
+
+    `duration_minutes` overrides the configured duration — used by the staff
+    create path, which may override the duration but never the kitchen
+    cutoff or closing time (ticket 06).
+
+    The comparison runs at second precision: a staff start like 20:45:30
+    must not slip past closing through minute truncation (ADR-0004)."""
+    start_s = (start - REFERENCE_MIDNIGHT).total_seconds()
+    duration = rules.reservation_duration_minutes if duration_minutes is None else duration_minutes
+    end_s = start_s + duration * 60
+    open_s = (datetime.combine(REFERENCE_DATE, hours.open_time) - REFERENCE_MIDNIGHT).total_seconds()
+    kitchen_close_s = (
+        datetime.combine(REFERENCE_DATE, hours.kitchen_close_time) - REFERENCE_MIDNIGHT
+    ).total_seconds()
+    close_s = (datetime.combine(REFERENCE_DATE, hours.close_time) - REFERENCE_MIDNIGHT).total_seconds()
+    if close_s <= open_s:
+        close_s += SECONDS_PER_DAY
+    return open_s <= start_s < kitchen_close_s and start_s < end_s <= close_s
 
 
 def generate_slots(rules: BookingRules, hours: OpeningHours) -> list[datetime]:

@@ -85,3 +85,33 @@ def get_allocations_for_reservation(
         .order_by(RestaurantTable.table_number)
     )
     return list(db.execute(stmt).all())
+
+
+def get_reservations_for_evening(
+    db: Session, restaurant_id: int, from_utc: datetime, until_utc: datetime
+) -> list[Reservation]:
+    """All reservations (any status, any source) of one restaurant whose start
+    falls in the half-open UTC range [from_utc, until_utc) — i.e. one
+    restaurant-local evening. Ordered by start time, then id (admin list)."""
+    return list(
+        db.scalars(
+            select(Reservation)
+            .where(
+                Reservation.restaurant_id == restaurant_id,
+                Reservation.starts_at >= from_utc,
+                Reservation.starts_at < until_utc,
+            )
+            .order_by(Reservation.starts_at, Reservation.id)
+        ).all()
+    )
+
+
+def get_reservation_by_id(db: Session, restaurant_id: int, reservation_id: int) -> Reservation | None:
+    """One reservation, scoped to the staff member's restaurant (staff of
+    another restaurant get None -> the API maps that to 404)."""
+    return db.scalar(
+        select(Reservation).where(
+            Reservation.id == reservation_id,
+            Reservation.restaurant_id == restaurant_id,
+        )
+    )

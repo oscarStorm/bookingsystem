@@ -12,6 +12,13 @@ def get_restaurant(db: Session) -> Restaurant | None:
     return db.scalar(select(Restaurant).order_by(Restaurant.id))
 
 
+def get_restaurant_by_id(db: Session, restaurant_id: int) -> Restaurant | None:
+    """One restaurant by id — used on the staff path, where the restaurant
+    comes from the logged-in staff member (staff are scoped to their own
+    restaurant, ADR-0010)."""
+    return db.scalar(select(Restaurant).where(Restaurant.id == restaurant_id))
+
+
 def get_booking_rules(db: Session, restaurant_id: int) -> BookingRules | None:
     """The restaurant's booking rules row (windows, duration, buffer, caps)."""
     return db.scalar(select(BookingRules).where(BookingRules.restaurant_id == restaurant_id))

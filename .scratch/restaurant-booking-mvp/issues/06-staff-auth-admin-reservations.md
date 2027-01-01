@@ -4,9 +4,9 @@
 
 **Blocked by:** 04.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Login sets an HTTP-only cookie; admin endpoints reject unauthenticated requests; staff are scoped to their own restaurant
-- [ ] Staff create with override_reason persists and appears in the date list; override attempts on kitchen cutoff, closing time, capacity, buffer, or conflicts are rejected
-- [ ] Anonymous walk-in reservation has no customer row and no manage_token
-- [ ] Staff cancel frees capacity in the same transaction; locking prevents later allocator moves, unlocking restores movability
+- [x] Login sets an HTTP-only cookie; admin endpoints reject unauthenticated requests; staff are scoped to their own restaurant
+- [x] Staff create with override_reason persists and appears in the date list; override attempts on kitchen cutoff, closing time, capacity, buffer, or conflicts are rejected
+- [x] Anonymous walk-in reservation has no customer row and no manage_token
+- [x] Staff cancel frees capacity in the same transaction; locking prevents later allocator moves, unlocking restores movability
