@@ -1,0 +1,15 @@
+# 14: Local PostgreSQL via Docker Compose, script compatibility, and data export/restore
+
+From `deployment/agent-implementation-guide.md` §2–3. This work proceeds independently of the SPA tickets.
+
+**What to build:** Replace the user-space `.pg/` PostgreSQL setup with a root `docker-compose.yml` `db` service (`postgres:16`, named volume, credentials from environment, configurable loopback port, `pg_isready` health check; the `full` profile is reserved for the app in ticket 13). Rework the `scripts/` entry points to the Compose database while keeping their names and behavior: `db-start.sh` (start Compose db, wait with timeout, apply Alembic to head, surface errors), `db-stop.sh` (stop without deleting the volume), `db-psql.sh`, `db-seed.sh` (validate target, reject production/unexpected hosts/databases and missing admin password before any mutation, wait for readiness, migrate if needed, run the existing Python seed — restricted to the expected local Compose database), `api-start.sh`/`api-stop.sh` (preserve port/logging/pidfile, enable local reload, stop reloader children), `api-availability.sh` (works in host-dev and full-stack modes). Update `.env.example` with safe placeholders, local database variables and port overrides, and document the gitignored root `.env`. Build psycopg URLs with correctly encoded credentials; use the Compose service address inside containers; keep production credentials out of local defaults; disable real mail locally by default. Add a documented, repeatable dependency-install step for Python (and Node once the frontend exists) and a documented opt-in export/restore path for existing `.pg/data` databases: custom-format `pg_dump` outside git and the build context, verify with `pg_restore --list`, restore into a fresh isolated database on a different port before applying pending migrations, compare alembic revisions / key row counts / a representative availability query, keep the original data directory and backup intact, and document rollback (including not losing writes after cutover). Detect port conflicts and report the process/port and recovery steps; never silently stop another server, reuse its data directory, overwrite a populated database, or delete volumes on normal shutdown.
+
+**Blocked by:** None (can start immediately; independent of the SPA).
+
+**Status:** ready-for-agent
+
+- [ ] `docker compose` brings up a fresh seeded demo database on a configurable port; second seed run creates no duplicates; stop/start preserves data; volume survives `db-stop.sh`
+- [ ] Export/restore of a legacy `.pg/data` database is documented and rehearsed on disposable data, with rollback instructions
+- [ ] `db-seed.sh` rejects production-looking targets and missing `SEED_ADMIN_PASSWORD` without contacting them (tested with dummy values)
+- [ ] All `scripts/*.sh` work from a fresh checkout with documented dependency installation
+- [ ] `./scripts/db-start.sh && ./scripts/db-seed.sh && ./scripts/db-seed.sh && ./scripts/api-start.sh && ./scripts/api-availability.sh` passes
