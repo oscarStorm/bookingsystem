@@ -270,19 +270,26 @@ def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationRes
     """Cancel a reservation by its manage token (public, no account).
     Frees the table capacity in the same transaction; repeating the cancel
     is safe (idempotent). Raises ReservationNotFoundError for unknown tokens.
-    Lock order matches booking: tables by id first, then the reservation row."""
-    # plain read to learn which tables to lock (row ids are stable)
+
+    Locking strategy (consistent with booking, ADR-0002): lock ALL active
+    restaurant tables by id first, then the reservation row FOR UPDATE, and
+    only THEN read the allocation rows — fresh, under the locks. Reading them
+    earlier would race a concurrent reassignment that deletes/re-inserts those
+    rows (StaleDataError)."""
+    # plain read to find the reservation (and its restaurant) — no locks yet
     preliminary = db.scalar(select(Reservation).where(Reservation.manage_token == token))
     if preliminary is None:
         raise ReservationNotFoundError("No reservation found for this cancellation link")
-    allocation_rows = get_allocation_rows(db, preliminary.id)
-    _lock_tables_by_id(db, sorted(a.table_id for a in allocation_rows))
-    # lock the reservation row itself only after the table locks
+    # lock all active tables of the restaurant, sorted by id (same as booking)
+    _lock_tables(db, preliminary.restaurant_id)
+    # then the reservation row itself
     reservation = db.scalar(
         select(Reservation).where(Reservation.manage_token == token).with_for_update()
     )
     if reservation is None:
         raise ReservationNotFoundError("No reservation found for this cancellation link")
+    # fresh allocation rows, read under the locks — never cached from before
+    allocation_rows = get_allocation_rows(db, reservation.id)
 
     if reservation.status != "cancelled":
         reservation.status = "cancelled"
@@ -291,18 +298,6 @@ def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationRes
             allocation.is_active = False  # frees the table (EXCLUDE ignores inactive rows)
     db.commit()
     return reservation_result(db, reservation)
-
-
-def _lock_tables_by_id(db: Session, table_ids: list[int]) -> None:
-    """Lock specific table rows FOR UPDATE in sorted order (ADR-0002)."""
-    if not table_ids:
-        return
-    db.scalars(
-        select(RestaurantTable)
-        .where(RestaurantTable.id.in_(table_ids))
-        .order_by(RestaurantTable.id)
-        .with_for_update()
-    ).all()
 
 
 def _apply_moves(db: Session, moves: dict[int, frozenset[int]]) -> None:
