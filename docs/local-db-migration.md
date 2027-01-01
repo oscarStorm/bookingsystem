@@ -84,7 +84,8 @@ from app.database.session import get_session_factory
 from app.repositories.restaurant_repository import get_booking_rules, get_restaurant
 from app.services.availability import available_slots
 db = get_session_factory()()
-r, rules = get_restaurant(db), get_booking_rules(db, r.id)
+r = get_restaurant(db)
+rules = get_booking_rules(db, r.id)
 today = date.today()
 d = today + timedelta(days=(1 - today.weekday()) % 7 or 7)  # next Tuesday
 slots = available_slots(db, r, rules, d, 4)
@@ -108,9 +109,10 @@ db.close()")
 
 # 2. verify the migrated copy as in step 3 (use 127.0.0.1:5432, db bookingsystem_migrated)
 
-# 3. swap names atomically — no drop+recreate, no contradictory restore target:
-./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem RENAME TO bookingsystem_old;'
-./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem_migrated RENAME TO bookingsystem;'
+# 3. swap names atomically — both renames in ONE psql invocation inside ONE
+#    explicit transaction (verified on PostgreSQL 16), no drop+recreate and no
+#    contradictory restore target:
+./scripts/db-psql.sh -d postgres -c 'BEGIN; ALTER DATABASE bookingsystem RENAME TO bookingsystem_old; ALTER DATABASE bookingsystem_migrated RENAME TO bookingsystem; COMMIT;'
 
 # 4. keep .env consistent: DATABASE_URL and POSTGRES_DB must name the SAME
 #    database after cutover (db-seed.sh refuses to run if they disagree):
@@ -130,8 +132,8 @@ db.close()")
 pre-cutover `bookingsystem_old` database are all kept, so rollback =
 
 ```bash
-./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem RENAME TO bookingsystem_new;'
-./scripts/db-psql.sh -d postgres -c 'ALTER DATABASE bookingsystem_old RENAME TO bookingsystem;'
+# both renames in ONE psql invocation inside ONE explicit transaction:
+./scripts/db-psql.sh -d postgres -c 'BEGIN; ALTER DATABASE bookingsystem RENAME TO bookingsystem_new; ALTER DATABASE bookingsystem_old RENAME TO bookingsystem; COMMIT;'
 # .env still says bookingsystem — no change needed; restart the legacy server on
 # 5432 only if you also want to go back to .pg entirely:
 #   .pg/pginstall/bin/pg_ctl -D .pg/data -o "-p 5432 -k .pg/run" -l .pg/postgres.log -w start
