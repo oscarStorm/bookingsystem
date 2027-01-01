@@ -1,0 +1,114 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Restaurant booking • System map</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#dce5e6;color:#183346;font:16px/1.35 Arial,sans-serif}
+section{width:1100px;min-height:1020px;margin:24px auto;background:#fff;padding:36px 46px;position:relative}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header,footer,h3{font:bold 13px Arial;letter-spacing:1.6px;text-transform:uppercase;color:#466577}
+h1{font-size:38px;letter-spacing:-1.3px;margin:15px 0 4px}p{margin:0 0 20px}footer{position:absolute;bottom:26px;left:46px;right:46px;border-top:1px solid #c8d6dd;padding-top:12px}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}nav a{margin-left:18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.box,.future,.active,.dark{padding:12px 16px;border-radius:9px;background:#e1f4ef;border:1px solid #addbd0}
+.future{background:#f1f3ff;border:1.5px dashed #8389c0;color:#373d78}
+.active{background:#fff3d9;border:1px solid #dcb762;color:#784818}
+.dark{background:#183346;color:white;border:0}
+b{display:block;font-size:17px;margin-bottom:3px}h3{margin:9px 0 12px}
+.arrow{text-align:center;font-size:14px;line-height:30px;color:#466577}
+code,pre{font: bold 14px monospace}pre{margin:0;line-height:1.62}i{color:#087564;font-style:normal}
+.tree{display:grid;grid-template-columns:224px auto;align-items:start;gap:9px 4px;font-size:15px}
+.tree code{white-space:pre;color:#09675e}
+.tree span{border-bottom:1px solid #edf1f2;padding-bottom:3px}
+.small{font-size:14px}.row>*{flex:1}.row strong{flex:0;font-size:23px}
+.flow{display:grid;grid-template-columns: 2fr 1fr;gap:12px 22px}
+.flow div{font-size:15px}.flow b{font-size:16px}
+@page{size:1100px 1020px;margin:0}
+@media print{body{background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}section{margin:0;break-after:page}section:last-child{break-after:auto}}
+</style>
+<section id="architecture">
+<header>Restaurant booking &nbsp; / &nbsp; Ticket 05 snapshot<nav><a href="#architecture">01 Architecture</a><a href="#files">02 Directory</a><a href="#flow">03 Flow</a></nav></header>
+<h1>Where the system runs</h1>
+<p>Today you can book through the API. The planned customer and staff screens will use that same API.</p>
+<div class="grid">
+<article><h3>Today · Your computer</h3>
+<div class="box"><b>Developer or test client</b>Use FastAPI’s interactive /docs page or run the availability script from the terminal.</div>
+<div class="arrow">↓ &nbsp; HTTP requests to localhost:8000 &nbsp; ↑ JSON replies</div>
+<div class="box"><b>FastAPI · Uvicorn</b>Routes receive requests and Pydantic checks the fields. Services decide which times and tables work.<br><br><b>SQLAlchemy 2.x · psycopg</b>Python reads and writes restaurant data through database sessions.</div>
+<div class="arrow">↕ &nbsp; SQL over localhost:5432</div>
+<div class="box"><b>Local PostgreSQL 16</b>Holds rules, tables, bookings and customers. Shell scripts manage the server under .pg/.</div>
+</article>
+<article><h3>Planned · Production</h3>
+<div class="future"><b>Customer or staff browser · Tickets 10–11</b>The browser runs the Svelte app. Both screens use relative /api paths on the same website.</div>
+<div class="arrow">↕ &nbsp; HTTPS through one *.onrender.com address</div>
+<div class="future"><b>Render free web service · Ticket 13</b>One Docker image. FastAPI serves Vite’s compiled files and handles API requests. Uvicorn listens on $PORT.<br><br><b>Startup</b>Alembic upgrades the database before the single app instance starts accepting requests.</div>
+<div class="arrow">↙ &nbsp; SQL over TLS &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; HTTPS after booking &nbsp; ↘</div>
+<div class="row small"><div class="future"><b>Neon · Frankfurt</b>Separate PostgreSQL 16 database.</div><div class="future"><b>Resend · Ticket 08</b>Delivers confirmation emails.</div></div>
+</article></div>
+<div class="dark" style="margin-top:20px"><b>How the same build will reach Render</b>PR checks → merge to main → green CI → Render builds from the repository root → Node builds the SPA → Python image includes the compiled files → migrate and start. Secrets come from the runtime environment.</div>
+<p class="small" style="margin-top:12px"><strong>Planned local modes</strong> &nbsp; Compose database + host Vite and FastAPI for editing &nbsp; • &nbsp; Full Compose stack for deployment testing</p>
+<footer>01 / 03 <span>Solid green · present &nbsp; &nbsp; Dashed purple · planned</span><a href="#files">Next → Directory</a></footer>
+</section>
+<section id="files"><header>Restaurant booking &nbsp; / &nbsp; Repository guide<a href="#architecture">↑ Architecture</a></header>
+<h1>Where to find things</h1>
+<p>Start in <code>backend/app/main.py</code> for a request, or <code>scripts/</code> to run the system. This tree groups related files.</p>
+<div class="grid" style="grid-template-columns:1.12fr 1fr;gap:30px"><article>
+<h3>bookingsystem/ → backend/</h3>
+<div class="tree">
+<code>app/</code><span>Running application</span>
+<code>├─ main.py</code><span>Creates FastAPI and connects routes.</span>
+<code>├─ api/</code><span>Health, availability and reservations.</span>
+<code>├─ schemas/</code><span>Request and response shapes.</span>
+<code>├─ services/</code><span>Booking decisions live here.</span>
+<code>│  ├─ seating.py</code><span>Generates possible start times.</span>
+<code>│  ├─ allocation.py</code><span>Lists tables that can be used together.</span>
+<code>│  ├─ availability.py</code><span>Filters times by rules and occupancy.</span>
+<code>│  └─ booking.py</code><span>Creates and cancels bookings safely.</span>
+<code>├─ repositories/</code><span>Reusable database queries.</span>
+<code>├─ models/</code><span>Python definitions of database records.</span>
+<code>├─ database/session.py</code><span>Opens database connections and sessions.</span>
+<code>└─ config/settings.py</code><span>Loads environment settings.</span>
+<code>migrations/versions/</code><span>Versioned database schema changes.</span>
+<code>alembic.ini</code><span>Migration configuration.</span>
+<code>scripts/seed.py</code><span>Creates repeatable demo data.</span>
+<code>tests/</code><span>API, rules, database and concurrency tests.</span>
+<code>requirements.txt</code><span>Python packages to install.</span>
+<code>pytest.ini · mypy.ini</code><span>Test and type-check settings.</span>
+</div></article>
+<article><h3>bookingsystem/ · Other root entries</h3>
+<div class="tree" style="grid-template-columns:184px auto">
+<code>scripts/</code><span>Local shell commands.</span>
+<code>├─ db-*.sh</code><span>Start, stop, seed and inspect Postgres.</span>
+<code>└─ api-*.sh</code><span>Start, stop and query FastAPI.</span>
+<code>.pg/</code><span>Local Postgres files and data.</span>
+<code>.env · .env.example</code><span>Private settings and shared template.</span>
+<code>.github/workflows/</code><span>tests.yml runs pytest with Postgres.</span>
+<code>.scratch/</code><span>restaurant-booking-mvp/ contains spec.md and issues/.</span>
+<code>docs/adr/</code><span>Reasons behind design decisions.</span>
+<code>docs/agents/</code><span>Ticket and domain conventions.</span>
+<code>deployment/</code><span>Hosting plan and implementation guide.</span>
+<code>database-diagram/</code><span>Database diagram and booking policies.</span>
+<code>prd/ · notes/</code><span>Requirements and ticket notes.</span>
+<code>GLOSSARY.md</code><span>Restaurant and booking terminology.</span>
+<code>AGENTS.md · README.md</code><span>Agent workflow and project overview.</span>
+</div>
+<div class="future small" style="margin-top:16px"><b>Planned additions at the root</b>
+<code>frontend/</code> for Svelte and Vite<br><code>docker-compose.yml</code> for local services<br><code>Dockerfile</code> and <code>.dockerignore</code> for the image</div>
+</article></div>
+<footer>02 / 03 <span>Selected files · ticket 05 snapshot</span><a href="#flow">Next → Flow</a></footer></section>
+<section id="flow"><header>Restaurant booking &nbsp; / &nbsp; Request lifecycle<a href="#files">↑ Directory</a></header>
+<h1>How a booking works</h1>
+<p>Imagine two people want dinner on Friday. Checking the available times does not hold a table.</p>
+<div class="flow">
+<div class="box"><b>1 &nbsp; Find a time &nbsp; · &nbsp; GET /api/availability</b>Send the restaurant-local date and party size. The service reads opening hours, seating rules, tables and active bookings.</div>
+<div class="box"><b>Closed or outside the horizon?</b>The API returns an empty list. No booking data changes.</div>
+<div class="box"><b>2 &nbsp; ↓ &nbsp; Calculate which times fit</b>Generate possible starts. Check capacity, meal duration, turnaround buffer and seating limits. Only tables in the same group can be joined. Return free times in UTC.</div>
+<div class="active"><b>Ticket 05 · In progress</b>Availability may simulate moving an unlocked, unstarted booking. Only a confirmed write may move it.</div>
+<div class="box"><b>3 &nbsp; ↓ &nbsp; Request a booking &nbsp; · &nbsp; POST /api/reservations</b>Send a selected time, party size, name, email, phone and optional note. FastAPI and the booking service check the data and restaurant rules.</div>
+<div class="box"><b>400 · Invalid request</b>Correct invalid details or choose a permitted time or party size.</div>
+<div class="box"><b>4 &nbsp; ↓ &nbsp; Check again while holding database locks</b>Lock table records in a consistent order, reload current usage and select a valid table or combination. PostgreSQL also blocks overlapping allocations.</div>
+<div class="box"><b>409 · Someone else got there first</b>Roll back the attempt and return alternative times. Go back to step 3.</div>
+<div class="box"><b>5 &nbsp; ↓ &nbsp; Save together &nbsp; · &nbsp; 201 Created</b>Commit the customer, reservation and table assignments together. Return the booking and a private cancellation link. No customer account is required.</div>
+<div class="future"><b>08 · Confirmation email</b>Send after commit. Delivery failure leaves the booking intact.</div>
+<div class="box"><b>6 &nbsp; ↓ &nbsp; Optional cancellation &nbsp; · &nbsp; /api/reservations/cancel/{token}</b>GET shows the booking. POST confirms cancellation and deactivates the table assignments. The next availability check sees the released capacity.</div>
+<div class="future"><b>09 · Retention</b>After the 90-day retention period, remove personal details and keep anonymous booking history.</div>
+</div>
+<div class="future small" style="margin-top:14px"><b>Staff workflow · Tickets 06, 07, 11 and 12</b>Staff sign in → view the day → create walk-ins, move bookings or lock assignments, manage notes and cancel bookings. The settings API changes opening hours, tables and rules used by the same availability checks. The settings screen is deferred.</div>
+<footer>03 / 03 <span>Green · present &nbsp; &nbsp; Amber · current ticket &nbsp; &nbsp; Purple · planned</span><a href="#architecture">Back to architecture ↑</a></footer></section></html>
