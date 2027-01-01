@@ -279,9 +279,15 @@ def cancel_reservation(db: Session, reservation: Reservation) -> ReservationResu
     # lock all active tables of the restaurant, sorted by id (same as booking)
     lock_restaurant_tables(db, reservation.restaurant_id)
     # then the reservation row itself, re-read under the lock — fresh state;
-    # it may have been deleted between the preliminary read and the lock
+    # it may have been deleted between the preliminary read and the lock.
+    # populate_existing=True refreshes the identity-mapped object that the
+    # preliminary read loaded (expire_on_commit=False would otherwise keep
+    # the stale state and a concurrent change could be silently overwritten).
     locked = db.scalar(
-        select(Reservation).where(Reservation.id == reservation.id).with_for_update()
+        select(Reservation)
+        .where(Reservation.id == reservation.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if locked is None:
         db.rollback()

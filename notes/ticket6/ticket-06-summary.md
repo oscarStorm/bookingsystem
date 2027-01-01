@@ -73,10 +73,15 @@ curl -s -b /tmp/ck "localhost:8000/api/admin/reservations?date=$(date -d 'next t
    satisfy the max-seatings cap; a cap-exceeding table is used only when
    nothing compliant fits (then `override_reason` is required). A party of 2
    now gets the free 4-top instead of a 400 when the 2-top is at its limit.
-3. **Lock race**: `set_locked`/`cancel_reservation` re-read the reservation
-   `FOR UPDATE` after the table locks and raise a clean 404 if the row
-   vanished in between (no more assert/StaleDataError). Deterministic
-   threaded regression test included.
+3. **Lock races**: `set_locked`/`cancel_reservation` re-read the reservation
+   `FOR UPDATE` after the table locks with `populate_existing=True`, so the
+   identity-mapped object from the preliminary read is refreshed under the
+   lock (with `expire_on_commit=False` it would otherwise stay stale and a
+   concurrent lock/unlock could be silently overwritten). A deleted row
+   yields a clean 404 (no assert/StaleDataError). Two deterministic threaded
+   regression tests: concurrent delete → 404, and concurrent lock while an
+   unlock is paused after its preliminary read → returned and persisted
+   state agree (verified to fail without the fix).
 4. **Production cookies**: the session cookie is `Secure` automatically when
    `ENVIRONMENT=production`; development/test stay on plain HTTP. Tested both.
 

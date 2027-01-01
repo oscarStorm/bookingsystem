@@ -348,8 +348,15 @@ def set_locked(
     lock_restaurant_tables(db, reservation.restaurant_id)
     # Re-read under the lock — the row may have been deleted between the
     # preliminary read and the lock, in which case there is nothing to lock.
+    # populate_existing=True is essential: the preliminary read already put
+    # this row in the session identity map, and without it the FOR UPDATE
+    # result would NOT refresh the stale in-memory state (expire_on_commit=
+    # False), so a concurrent lock/unlock could be overwritten silently.
     locked_row = db.scalar(
-        select(Reservation).where(Reservation.id == reservation.id).with_for_update()
+        select(Reservation)
+        .where(Reservation.id == reservation.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if locked_row is None:
         db.rollback()
