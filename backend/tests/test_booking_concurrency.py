@@ -144,3 +144,75 @@ def test_booking_while_reassignment_needed_exactly_one_winner(db_session, db_eng
     with Session(bind=db_engine) as s:
         # the winner's reservation exists exactly once, on one candidate set
         assert s.scalar(select(func.count(Reservation.id)).where(Reservation.party_size == 4)) == 1
+
+
+def test_simultaneous_cancel_and_reassignment_no_deadlock(db_session, db_engine):
+    # Regression: a booking that needs to reassign reservation A races a
+    # cancellation of A. Lock order is tables -> reservations on both paths,
+    # so this can never deadlock; whichever commits first, the final state is
+    # consistent (EXCLUDE guarantees no overlapping active intervals).
+    restaurant = make_restaurant(db_session, [(1, 4, None, 1), (2, 2, None, 2), (3, 2, None, 3)])
+    evening = next_weekday(1)
+    with Session(bind=db_engine) as s:
+        rules = s.scalar(select(BookingRules))
+        start = available_slots(s, restaurant, rules, evening, party_size=2)[0]
+        res_on_1 = make_reservation(s, [1], local(evening, time(17, 30)), restaurant_id=restaurant.id)
+        res_on_2 = make_reservation(s, [2], local(evening, time(17, 30)), restaurant_id=restaurant.id)
+        victim_token = res_on_2.manage_token
+
+    outcomes = []
+    barrier = threading.Barrier(2)
+
+    def book():
+        with Session(bind=db_engine) as s:
+            barrier.wait(timeout=10)
+            try:
+                r = create_reservation(
+                    s, name="R", email="r@example.com", phone="12345678",
+                    party_size=4, starts_at=start,
+                )
+                outcomes.append(("booked", r.id))
+            except SlotConflictError:
+                outcomes.append(("conflict", None))
+            except Exception as exc:  # deadlock or lock error would land here
+                outcomes.append(("error", str(exc)))
+
+    def cancel():
+        with Session(bind=db_engine) as s:
+            barrier.wait(timeout=10)
+            try:
+                r = cancel_reservation_by_token(s, victim_token)
+                outcomes.append(("cancelled", r.status))
+            except Exception as exc:
+                outcomes.append(("error", str(exc)))
+
+    threads = [threading.Thread(target=book), threading.Thread(target=cancel)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "deadlock: a transaction did not finish"
+
+    assert ("cancelled", "cancelled") in outcomes  # the cancel always succeeds
+    assert any(o[0] == "booked" for o in outcomes)  # capacity is there either way
+    assert not any(o[0] == "error" for o in outcomes)
+
+    with Session(bind=db_engine) as s:
+        # invariant: the cancelled reservation's allocation rows are inactive
+        victim = s.scalar(select(Reservation).where(Reservation.manage_token == victim_token))
+        assert victim.status == "cancelled"
+        rows = s.scalars(
+            select(ReservationTableAllocation).where(ReservationTableAllocation.reservation_id == victim.id)
+        ).all()
+        assert all(not r.is_active for r in rows)
+        # invariant: no overlapping ACTIVE protected intervals anywhere (EXCLUDE)
+        active_rows = s.scalars(
+            select(ReservationTableAllocation).where(ReservationTableAllocation.is_active.is_(True))
+        ).all()
+        by_table: dict[int, list] = {}
+        for r in active_rows:
+            by_table.setdefault(r.table_id, []).append(r)
+        for rows_on_table in by_table.values():
+            ordered = sorted(rows_on_table, key=lambda r: r.protected_from)
+            for a, b in zip(ordered, ordered[1:]):
+                assert a.protected_until <= b.protected_from

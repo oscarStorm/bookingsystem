@@ -11,7 +11,7 @@ locked transaction and frees capacity by deactivating the allocation rows.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,7 @@ from app.models import (
 from app.repositories.reservation_repository import (
     get_allocation_rows,
     get_allocations_for_reservation,
+    lock_active_reservations_overlapping,
 )
 from app.repositories.restaurant_repository import (
     get_booking_rules,
@@ -180,6 +181,16 @@ def create_reservation(
 
     try:
         tables = _lock_tables(db, restaurant.id)
+        # Consistent lock order (ADR-0002): tables by id, then the evening's
+        # active reservations by id — the same order cancellation uses, so
+        # booking vs. cancel/reassignment can never deadlock.
+        evening_start_local = datetime.combine(evening, time.min, tz)
+        lock_active_reservations_overlapping(
+            db,
+            restaurant.id,
+            evening_start_local.astimezone(timezone.utc),
+            (evening_start_local + timedelta(days=1)).astimezone(timezone.utc),
+        )
         # Re-read usage after acquiring the locks, then re-validate everything.
         ctx = load_evening_context(db, restaurant, rules, evening)
         assert ctx is not None  # validated above; reloaded under lock
@@ -258,22 +269,20 @@ def get_reservation_by_token(db: Session, token: uuid.UUID) -> Reservation:
 def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationResult:
     """Cancel a reservation by its manage token (public, no account).
     Frees the table capacity in the same transaction; repeating the cancel
-    is safe (idempotent). Raises ReservationNotFoundError for unknown tokens."""
+    is safe (idempotent). Raises ReservationNotFoundError for unknown tokens.
+    Lock order matches booking: tables by id first, then the reservation row."""
+    # plain read to learn which tables to lock (row ids are stable)
+    preliminary = db.scalar(select(Reservation).where(Reservation.manage_token == token))
+    if preliminary is None:
+        raise ReservationNotFoundError("No reservation found for this cancellation link")
+    allocation_rows = get_allocation_rows(db, preliminary.id)
+    _lock_tables_by_id(db, sorted(a.table_id for a in allocation_rows))
+    # lock the reservation row itself only after the table locks
     reservation = db.scalar(
         select(Reservation).where(Reservation.manage_token == token).with_for_update()
     )
     if reservation is None:
         raise ReservationNotFoundError("No reservation found for this cancellation link")
-
-    allocation_rows = list(
-        db.scalars(
-            select(ReservationTableAllocation).where(
-                ReservationTableAllocation.reservation_id == reservation.id
-            )
-        ).all()
-    )
-    if allocation_rows:
-        _lock_tables_by_id(db, sorted(a.table_id for a in allocation_rows))
 
     if reservation.status != "cancelled":
         reservation.status = "cancelled"
