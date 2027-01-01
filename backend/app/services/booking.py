@@ -112,7 +112,7 @@ def _load_restaurant_and_rules(db: Session):
     return restaurant, rules
 
 
-def _lock_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
+def lock_restaurant_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
     """Lock all active table rows FOR UPDATE in sorted id order (ADR-0002),
     so concurrent bookings serialize on the same lock order and never deadlock."""
     return list(
@@ -180,7 +180,7 @@ def create_reservation(
         )
 
     try:
-        tables = _lock_tables(db, restaurant.id)
+        tables = lock_restaurant_tables(db, restaurant.id)
         # Consistent lock order (ADR-0002): tables by id, then the evening's
         # active reservations by id — the same order cancellation uses, so
         # booking vs. cancel/reassignment can never deadlock.
@@ -266,38 +266,43 @@ def get_reservation_by_token(db: Session, token: uuid.UUID) -> Reservation:
     return reservation
 
 
-def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationResult:
-    """Cancel a reservation by its manage token (public, no account).
-    Frees the table capacity in the same transaction; repeating the cancel
-    is safe (idempotent). Raises ReservationNotFoundError for unknown tokens.
+def cancel_reservation(db: Session, reservation: Reservation) -> ReservationResult:
+    """Cancel an already-loaded reservation (public token path or staff
+    path). Frees the table capacity in the same transaction; repeating the
+    cancel is safe (idempotent).
 
     Locking strategy (consistent with booking, ADR-0002): lock ALL active
     restaurant tables by id first, then the reservation row FOR UPDATE, and
     only THEN read the allocation rows — fresh, under the locks. Reading them
     earlier would race a concurrent reassignment that deletes/re-inserts those
     rows (StaleDataError)."""
+    # lock all active tables of the restaurant, sorted by id (same as booking)
+    lock_restaurant_tables(db, reservation.restaurant_id)
+    # then the reservation row itself, re-read under the lock
+    locked = db.scalar(
+        select(Reservation).where(Reservation.id == reservation.id).with_for_update()
+    )
+    assert locked is not None  # the row was just loaded in this session
+    # fresh allocation rows, read under the locks — never cached from before
+    allocation_rows = get_allocation_rows(db, locked.id)
+
+    if locked.status != "cancelled":
+        locked.status = "cancelled"
+        locked.cancelled_at = datetime.now(timezone.utc)
+        for allocation in allocation_rows:
+            allocation.is_active = False  # frees the table (EXCLUDE ignores inactive rows)
+    db.commit()
+    return reservation_result(db, locked)
+
+
+def cancel_reservation_by_token(db: Session, token: uuid.UUID) -> ReservationResult:
+    """Cancel a reservation by its manage token (public, no account).
+    Raises ReservationNotFoundError for unknown tokens."""
     # plain read to find the reservation (and its restaurant) — no locks yet
     preliminary = db.scalar(select(Reservation).where(Reservation.manage_token == token))
     if preliminary is None:
         raise ReservationNotFoundError("No reservation found for this cancellation link")
-    # lock all active tables of the restaurant, sorted by id (same as booking)
-    _lock_tables(db, preliminary.restaurant_id)
-    # then the reservation row itself
-    reservation = db.scalar(
-        select(Reservation).where(Reservation.manage_token == token).with_for_update()
-    )
-    if reservation is None:
-        raise ReservationNotFoundError("No reservation found for this cancellation link")
-    # fresh allocation rows, read under the locks — never cached from before
-    allocation_rows = get_allocation_rows(db, reservation.id)
-
-    if reservation.status != "cancelled":
-        reservation.status = "cancelled"
-        reservation.cancelled_at = datetime.now(timezone.utc)
-        for allocation in allocation_rows:
-            allocation.is_active = False  # frees the table (EXCLUDE ignores inactive rows)
-    db.commit()
-    return reservation_result(db, reservation)
+    return cancel_reservation(db, preliminary)
 
 
 def _apply_moves(db: Session, moves: dict[int, frozenset[int]]) -> None:

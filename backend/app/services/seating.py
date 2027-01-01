@@ -36,13 +36,20 @@ def seating_windows(rules: BookingRules) -> tuple[tuple[datetime, datetime], tup
     )
 
 
-def slot_is_valid(rules: BookingRules, hours: OpeningHours, start: datetime) -> bool:
+def slot_is_valid(
+    rules: BookingRules, hours: OpeningHours, start: datetime, duration_minutes: int | None = None
+) -> bool:
     """ADR-0004: the start must be at or after opening, strictly before the
     kitchen cutoff (applies to all sources), and the reservation's end must
     not pass closing. close_time <= open_time means closing is on the
-    following calendar day (00:00 = next midnight)."""
+    following calendar day (00:00 = next midnight).
+
+    `duration_minutes` overrides the configured duration — used by the staff
+    create path, which may override the duration but never the kitchen
+    cutoff or closing time (ticket 06)."""
     start_m = minutes_since_midnight(start)
-    end_m = start_m + rules.reservation_duration_minutes
+    duration = rules.reservation_duration_minutes if duration_minutes is None else duration_minutes
+    end_m = start_m + duration
     open_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.open_time))
     kitchen_close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.kitchen_close_time))
     close_m = minutes_since_midnight(datetime.combine(REFERENCE_DATE, hours.close_time))
