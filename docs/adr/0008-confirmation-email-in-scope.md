@@ -43,6 +43,10 @@ included in emails.
   from a configured HTTPS `PUBLIC_BASE_URL`, never from the incoming request
   host; if it is missing, the email is skipped (logged) and the reservation stays
   valid. Local development falls back to the request base URL.
+- **Link target (ticket 10):** the link points at the customer SPA's self-cancel page
+  `/cancel/{manage_token}` (which calls `GET`/`POST /api/reservations/cancel/{token}`),
+  so email recipients land on a page, not raw JSON. The manage token remains the only
+  credential; the page itself is read-only until an explicit cancel confirmation.
 - **No table details in customer emails:** confirmation emails contain restaurant
   name, customer name, date, local time, party size and the cancellation link —
   never table/allocation numbers, because reservations may be reassigned

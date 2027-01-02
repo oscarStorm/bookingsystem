@@ -24,3 +24,8 @@ mypy
 
 # EmailStr validation for customer contact input
 email-validator
+
+# Phone validation/normalization for the public booking API (ticket 10):
+# Danish numbers = exactly 8 national digits (stored as +45...); other
+# countries validated against their numbering plan, stored in E.164.
+phonenumbers

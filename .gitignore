@@ -24,3 +24,12 @@ backend/.venv/
 
 # Build output
 dist/
+
+# Local frontend run (scripts/frontend-start.sh writes these)
+.frontend.pid
+.frontend.log
+
+# Node / Vite (frontend dependencies come from the committed package-lock.json)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/

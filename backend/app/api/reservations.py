@@ -53,7 +53,9 @@ def to_response(result: ReservationResult) -> ReservationResponse:
         ],
         manage_token=result.manage_token,
         cancellation_link=(
-            f"/api/reservations/cancel/{result.manage_token}"
+            # Customer-facing self-cancel page of the SPA (ticket 10); the
+            # token stays the opaque server-issued capability.
+            f"/cancel/{result.manage_token}"
             if result.manage_token is not None
             else None
         ),
