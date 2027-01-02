@@ -35,9 +35,32 @@ reservation logic. Proven by tests: changing `first_seating_last_start` or
 output immediately; changing opening hours (later open / closed day) and
 deactivating a table likewise change availability.
 
+## Hardening (review round 2)
+
+- **Concurrent rule edits**: `update_booking_rules` now locks the tables (by id)
+  and re-reads the booking-rules row `FOR UPDATE` with `populate_existing=True`
+  before validating, so a conflicting concurrent edit is validated against the
+  committed values and rejected (deterministic two-session regression test:
+  17:30–18:15 → A sets start 18:00, B's last-start 17:45 is rejected; persisted
+  window verified via a fresh session).
+- **Combined tables**: changing/clearing a table's enclave is rejected (400)
+  when an active future multi-table reservation would become invalid
+  (party of six on tables 3+4+5, clearing table 3's enclave → 400, config and
+  allocations intact).
+- **Numeric limits**: horizon ≤ 3650 days, duration/buffer ≤ 10080 min, slot
+  interval ≤ 1440 min (schema bounds + service checks → clear 400); 10,000,000
+  values rejected, availability still works afterwards.
+- **Restaurant-local times**: timezone-bearing inputs (17:30:00Z) rejected with
+  400 across booking rules and opening hours (schema validator + service
+  backstop); saved settings stay intact.
+- **Kitchen cutoff vs closing**: `kitchen_close_time` later than `close_time`
+  rejected (400), comparing in minutes-since-opening so next-day closing
+  (00:00, ADR-0004) is preserved — 17:00/21:00/19:00 rejected, 17:00/21:00/00:00
+  accepted.
+
 ## Testing
 
-`backend/tests/test_settings_api.py` (17 tests): 401 on every endpoint without
+`backend/tests/test_settings_api.py` (22 tests): 401 on every endpoint without
 a session; seed values returned; rule-change → availability proof; invalid
 rules/hours rejected with 400 (incl. open ≥ kitchen close); next-day closing
 allowed; table CRUD + duplicate number + unknown enclave; shrink-below-

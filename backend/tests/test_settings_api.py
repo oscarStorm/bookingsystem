@@ -15,8 +15,12 @@ from sqlalchemy import select
 from app.database.session import get_db
 from app.main import app
 from app.models import RestaurantTable, StaffUser
+from app.repositories.restaurant_repository import get_booking_rules
 from app.security.passwords import hash_password
-from conftest import local, make_reservation, make_restaurant, next_weekday
+from app.services.auth import StaffSession
+from app.services.booking import BookingValidationError
+from app.services.settings import update_booking_rules
+from conftest import allocation_table_ids, local, make_reservation, make_restaurant, next_weekday
 
 ADMIN_EMAIL = "admin@demo-restaurant.example"
 ADMIN_PASSWORD = "test-admin-password"
@@ -359,6 +363,119 @@ def test_update_restaurant_settings(client, seeded):
 
     assert client.patch("/api/admin/settings/restaurant", json={"timezone": "Not/AZone"}).status_code == 400
     assert client.patch("/api/admin/settings/restaurant", json={"booking_horizon_days": 0}).status_code == 400
+
+
+# --- hardening regressions (review round) ----------------------------------------
+
+
+def test_concurrent_rule_edits_conflicting_edit_rejected(seeded):
+    """Two sessions edit the seating window concurrently (start 17:30–18:15):
+    session A moves the start to 18:00 and commits; session B — holding the
+    stale 17:30 read — tries to move the last start to 17:45, which would make
+    the window invalid (18:00 > 17:45). The rules row is re-read under FOR
+    UPDATE, so B's edit is validated against A's committed values and
+    rejected; the persisted window is verified through a fresh session."""
+    from sqlalchemy.orm import Session as DbSession
+
+    staff = StaffSession(id=1, restaurant_id=1, name="Admin", email=ADMIN_EMAIL, role="admin")
+    db_b = DbSession(bind=seeded.get_bind(), expire_on_commit=False)
+    try:
+        # B reads the rules first (stale once A commits)
+        rules_b = get_booking_rules(db_b, 1)
+        assert (rules_b.first_seating_start, rules_b.first_seating_last_start) == (
+            time(17, 30),
+            time(18, 15),
+        )
+        # A moves the start to 18:00 and commits
+        update_booking_rules(seeded, staff, first_seating_start=time(18, 0))
+        # B's conflicting edit must be rejected, not silently merged
+        with pytest.raises(BookingValidationError, match="first_seating_start"):
+            update_booking_rules(db_b, staff, first_seating_last_start=time(17, 45))
+        db_b.rollback()
+        # fresh session: only A's change persisted
+        db_fresh = DbSession(bind=seeded.get_bind(), expire_on_commit=False)
+        try:
+            rules = get_booking_rules(db_fresh, 1)
+            assert (rules.first_seating_start, rules.first_seating_last_start) == (
+                time(18, 0),
+                time(18, 15),
+            )
+        finally:
+            db_fresh.close()
+    finally:
+        db_b.close()
+
+
+def test_clearing_enclave_of_combined_table_rejected(client, seeded):
+    """A party of six combined over tables 3+4+5 (Enclave 1): clearing table 3's
+    enclave would invalidate that multi-table reservation -> 400, and the
+    original configuration and allocations survive the rejection."""
+    reservation = make_reservation(seeded, [3, 4, 5], local(next_weekday(2), time(17, 30)), party_size=6)
+    seeded.commit()
+    login(client)
+    table3 = next(t for t in client.get("/api/admin/settings/tables").json() if t["table_number"] == 3)
+    response = client.patch(f"/api/admin/settings/tables/{table3['id']}", json={"clear_enclave": True})
+    assert response.status_code == 400
+    assert "reservation" in response.json()["detail"]
+    # original configuration and allocations intact
+    table = next(t for t in client.get("/api/admin/settings/tables").json() if t["id"] == table3["id"])
+    assert table["enclave_id"] == 1
+    assert allocation_table_ids(seeded, reservation.id) == {3, 4, 5}
+
+
+def test_oversized_numeric_settings_rejected_and_availability_still_works(client, seeded):
+    login(client)
+    # 10,000,000 days would overflow date arithmetic at booking time
+    assert client.patch(
+        "/api/admin/settings/restaurant", json={"booking_horizon_days": 10_000_000}
+    ).status_code == 400
+    for field in ("reservation_duration_minutes", "buffer_minutes", "slot_interval_minutes"):
+        assert client.put(
+            "/api/admin/settings/booking-rules", json={field: 10_000_000}
+        ).status_code == 400
+    # saved settings intact and public availability still works
+    assert client.get("/api/admin/settings/restaurant").json()["booking_horizon_days"] == 30
+    rules = client.get("/api/admin/settings/booking-rules").json()
+    assert rules["reservation_duration_minutes"] == 120
+    assert rules["buffer_minutes"] == 15
+    assert rules["slot_interval_minutes"] == 15
+    assert len(availability_slots(client, next_weekday(1))) == 8
+
+
+def test_timezone_bearing_times_rejected_settings_intact(client, seeded):
+    login(client)
+    # restaurant-local times only — 17:30:00Z is rejected across rules + hours
+    response = client.put(
+        "/api/admin/settings/booking-rules", json={"first_seating_start": "17:30:00Z"}
+    )
+    assert response.status_code == 400
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:30:00+01:00", "kitchen_close_time": "21:00:00", "close_time": "00:00:00"},
+    )
+    assert response.status_code == 400
+    # saved settings untouched
+    assert client.get("/api/admin/settings/booking-rules").json()["first_seating_start"] == "17:30:00"
+    hours = client.get("/api/admin/settings/opening-hours").json()
+    assert hours[1]["open_time"] == "17:30:00"
+
+
+def test_kitchen_cutoff_after_closing_rejected_next_day_closing_kept(client, seeded):
+    login(client)
+    # same-day close 19:00 is before kitchen cutoff 21:00 -> 400
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:00:00", "kitchen_close_time": "21:00:00", "close_time": "19:00:00"},
+    )
+    assert response.status_code == 400
+    assert "close_time" in response.json()["detail"]
+    # next-day close 00:00 (ADR-0004): kitchen 21:00 is before next midnight -> allowed
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:00:00", "kitchen_close_time": "21:00:00", "close_time": "00:00:00"},
+    )
+    assert response.status_code == 200
+    assert response.json()["close_time"] == "00:00:00"
 
 
 # --- restaurant scoping ----------------------------------------------------------

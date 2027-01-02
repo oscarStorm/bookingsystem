@@ -55,6 +55,26 @@ from app.services.booking import BookingValidationError
 
 WEEKDAYS = tuple(range(7))  # 0 = Monday … 6 = Sunday
 
+# Upper bounds: values beyond these either overflow date/timedelta arithmetic
+# later (e.g. today + 10,000,000 days) or are operationally meaningless — reject
+# them with a clear 400 before saving.
+MAX_BOOKING_HORIZON_DAYS = 3650  # 10 years
+MAX_DURATION_OR_BUFFER_MINUTES = 10080  # one week
+MAX_SLOT_INTERVAL_MINUTES = 1440  # one day
+
+
+def _require_local_time(value: time, field: str) -> time:
+    """Times in settings are restaurant-local wall-clock times — a timezone
+    suffix like 17:30:00Z is rejected (the restaurant's timezone is configured
+    once on the restaurant record)."""
+    if value.tzinfo is not None:
+        raise BookingValidationError(f"{field} must be a restaurant-local time without a timezone")
+    return value
+
+
+def _minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
+
 
 class SettingsNotFoundError(Exception):
     """Unknown table/hours/rules for this restaurant -> HTTP 404."""
@@ -183,6 +203,10 @@ def update_restaurant_settings(
     if booking_horizon_days is not None:
         if booking_horizon_days < 1:
             raise BookingValidationError("booking_horizon_days must be at least 1")
+        if booking_horizon_days > MAX_BOOKING_HORIZON_DAYS:
+            raise BookingValidationError(
+                f"booking_horizon_days must be at most {MAX_BOOKING_HORIZON_DAYS}"
+            )
         restaurant.booking_horizon_days = booking_horizon_days
     db.commit()
     return _to_restaurant_info(restaurant)
@@ -210,9 +234,28 @@ def update_booking_rules(
     """Update booking rules (all fields optional). The new values are read
     dynamically by availability/booking from the next request on."""
     restaurant = _require_restaurant(db, staff)
-    rules = _require_rules(db, restaurant.id)
-    lock_all_restaurant_tables(db, restaurant.id)  # consistent lock order (ADR-0002)
+    # Consistent lock order (ADR-0002): tables by id first, then the rules row.
+    # The rules row is re-read FOR UPDATE with populate_existing=True so a
+    # concurrent rule edit that committed after our preliminary read cannot
+    # be overwritten from stale in-memory state — the merged values are
+    # validated from the freshly locked row.
+    lock_all_restaurant_tables(db, restaurant.id)
+    preliminary = _require_rules(db, restaurant.id)
+    locked_rules = db.scalar(
+        select(BookingRules)
+        .where(BookingRules.id == preliminary.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert locked_rules is not None  # the row exists and is now locked
+    rules = locked_rules
 
+    if first_seating_start is not None:
+        first_seating_start = _require_local_time(first_seating_start, "first_seating_start")
+    if first_seating_last_start is not None:
+        first_seating_last_start = _require_local_time(
+            first_seating_last_start, "first_seating_last_start"
+        )
     values = {
         "slot_interval_minutes": slot_interval_minutes,
         "reservation_duration_minutes": reservation_duration_minutes,
@@ -235,6 +278,14 @@ def update_booking_rules(
     for field, minimum in minimums.items():
         if getattr(rules, field) < minimum:
             raise BookingValidationError(f"{field} must be at least {minimum}")
+    maxima = {
+        "slot_interval_minutes": MAX_SLOT_INTERVAL_MINUTES,
+        "reservation_duration_minutes": MAX_DURATION_OR_BUFFER_MINUTES,
+        "buffer_minutes": MAX_DURATION_OR_BUFFER_MINUTES,
+    }
+    for field, maximum in maxima.items():
+        if getattr(rules, field) > maximum:
+            raise BookingValidationError(f"{field} must be at most {maximum}")
     if rules.first_seating_start > rules.first_seating_last_start:
         raise BookingValidationError(
             "first_seating_start must not be after first_seating_last_start"
@@ -275,9 +326,22 @@ def set_opening_hours(
     the following day (00:00 = next midnight) and is allowed."""
     if not 0 <= day_of_week <= 6:
         raise BookingValidationError("day_of_week must be 0 (Monday) … 6 (Sunday)")
+    open_time = _require_local_time(open_time, "open_time")
+    kitchen_close_time = _require_local_time(kitchen_close_time, "kitchen_close_time")
+    close_time = _require_local_time(close_time, "close_time")
     if open_time >= kitchen_close_time:
         raise BookingValidationError(
             "open_time must be strictly before kitchen_close_time"
+        )
+    # The kitchen must close by restaurant closing. close_time <= open_time
+    # means closing on the FOLLOWING day (ADR-0004), so compare in minutes
+    # since opening: a next-day 00:00 close is 1440 minutes after opening.
+    close_minutes = _minutes(close_time)
+    close_abs = close_minutes + 1440 if close_minutes <= _minutes(open_time) else close_minutes
+    if _minutes(kitchen_close_time) > close_abs:
+        raise BookingValidationError(
+            "kitchen_close_time must not be later than close_time "
+            "(with next-day closing, 00:00 = midnight after opening)"
         )
     restaurant = _require_restaurant(db, staff)
     lock_all_restaurant_tables(db, restaurant.id)  # consistent lock order (ADR-0002)
@@ -372,6 +436,31 @@ def create_table(
     return _to_table_info(table)
 
 
+def _check_enclave_change(
+    db: Session,
+    table: RestaurantTable,
+    new_enclave_id: int | None,
+    tables_by_id: dict[int, RestaurantTable],
+) -> None:
+    """Reject changing/clearing a table's enclave when that would invalidate an
+    active future multi-table reservation: a combined allocation is only valid
+    while all its tables share one non-null enclave."""
+    now = datetime.now(timezone.utc)
+    for reservation in get_active_future_reservations_on_table(db, table.id, now):
+        allocated = {row.table_id for row in get_allocation_rows(db, reservation.id)}
+        if len(allocated) < 2:
+            continue  # single-table reservations do not depend on the enclave
+        enclaves = {
+            (new_enclave_id if tid == table.id else tables_by_id[tid].enclave_id)
+            for tid in allocated
+        }
+        if len(enclaves) > 1 or None in enclaves:
+            raise BookingValidationError(
+                f"Changing the enclave of table {table.table_number} would invalidate "
+                f"reservation #{reservation.id}, which combines multiple tables"
+            )
+
+
 def _check_capacity_against_reservations(
     db: Session, table: RestaurantTable, new_capacity: int, tables_by_id: dict[int, RestaurantTable]
 ) -> None:
@@ -415,8 +504,11 @@ def update_table(
         raise SettingsNotFoundError("No table with this id")
 
     if enclave_id is not None or clear_enclave:
-        _require_enclave(db, restaurant.id, None if clear_enclave else enclave_id)
-        table.enclave_id = None if clear_enclave else enclave_id
+        new_enclave = None if clear_enclave else enclave_id
+        _require_enclave(db, restaurant.id, new_enclave)
+        if new_enclave != table.enclave_id:
+            _check_enclave_change(db, table, new_enclave, tables)
+        table.enclave_id = new_enclave
     if table_number is not None:
         if table_number < 1:
             raise BookingValidationError("table_number must be at least 1")
