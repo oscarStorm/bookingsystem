@@ -45,3 +45,15 @@ def get_active_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
             )
         ).all()
     )
+
+
+def get_opening_hours_for_restaurant(db: Session, restaurant_id: int) -> list[OpeningHours]:
+    """All opening-hours rows of the restaurant, ordered by weekday
+    (0 = Monday … 6 = Sunday). Weekdays without a row are closed."""
+    return list(
+        db.scalars(
+            select(OpeningHours)
+            .where(OpeningHours.restaurant_id == restaurant_id)
+            .order_by(OpeningHours.day_of_week)
+        ).all()
+    )

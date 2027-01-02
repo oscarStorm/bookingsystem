@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import admin, auth, availability, health, reservations
+from app.api import settings as settings_api
 from app.config.settings import get_settings
 
 
@@ -38,6 +39,7 @@ def create_app() -> FastAPI:
     app.include_router(availability.router)
     app.include_router(reservations.router)
     app.include_router(admin.router)
+    app.include_router(settings_api.router)
     return app
 
 
