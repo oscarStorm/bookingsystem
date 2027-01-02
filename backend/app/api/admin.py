@@ -14,21 +14,46 @@ from app.schemas.admin import (
     AdminReservationCreate,
     AdminReservationResponse,
     CustomerContact,
+    MoveRequest,
+    TableNoteCreate,
+    TableNoteResponse,
 )
 from app.schemas.reservation import AllocatedTable, ConflictResponse
 from app.security.auth import get_current_staff
 from app.services.admin import (
     AdminReservationInfo,
+    MoveNotAllowedError,
     cancel_reservation_by_staff,
     create_staff_reservation,
     list_evening_reservations,
+    move_reservation,
     set_locked,
 )
 from app.services.auth import StaffSession
 from app.services.availability import RestaurantNotConfiguredError
 from app.services.booking import BookingValidationError, ReservationNotFoundError, SlotConflictError
+from app.services.tables import (
+    NoteNotFoundError,
+    TableNoteInfo,
+    TableNotFoundError,
+    create_note,
+    delete_note,
+    list_notes,
+)
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+def to_note_response(n: TableNoteInfo) -> TableNoteResponse:
+    """Map the service-level table note onto the HTTP response DTO."""
+    return TableNoteResponse(
+        id=n.id,
+        table_id=n.table_id,
+        staff_id=n.staff_id,
+        content=n.content,
+        created_at=n.created_at,
+        expires_at=n.expires_at,
+    )
 
 
 def to_response(item: AdminReservationInfo) -> AdminReservationResponse:
@@ -157,3 +182,81 @@ def _set_locked(reservation_id: int, locked: bool, staff: StaffSession, db: Sess
     except ReservationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return to_response(item)
+
+
+@router.post("/reservations/{reservation_id}/move", response_model=AdminReservationResponse)
+def post_move_reservation(
+    reservation_id: int,
+    payload: MoveRequest,
+    staff: StaffSession = Depends(get_current_staff),
+    db: Session = Depends(get_db),
+):
+    """Staff move (ADR-0006): atomic in-place allocation change for an unlocked,
+    unstarted, active reservation — id, times, customer and manage token are
+    preserved. 404 unknown id; 409 locked/started/cancelled or target tables
+    busy; 400 invalid target allocation (unknown table, mixed enclaves,
+    insufficient capacity, seating limit)."""
+    try:
+        item = move_reservation(db, staff, reservation_id, payload.table_ids)
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except MoveNotAllowedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BookingValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SlotConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content=ConflictResponse(
+                detail="The target tables are not available for this reservation's "
+                "protected interval",
+                alternative_slots=exc.alternative_slots,
+            ).model_dump(mode="json"),
+        )
+    return to_response(item)
+
+
+@router.get("/tables/{table_id}/notes", response_model=list[TableNoteResponse])
+def get_table_notes(
+    table_id: int,
+    staff: StaffSession = Depends(get_current_staff),
+    db: Session = Depends(get_db),
+):
+    """List the staff notes on one of the staff member's restaurant's tables."""
+    try:
+        notes = list_notes(db, staff, table_id)
+    except TableNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return [to_note_response(n) for n in notes]
+
+
+@router.post("/tables/{table_id}/notes", status_code=201, response_model=TableNoteResponse)
+def post_table_note(
+    table_id: int,
+    payload: TableNoteCreate,
+    staff: StaffSession = Depends(get_current_staff),
+    db: Session = Depends(get_db),
+):
+    """Create a staff note on a table (optional future expiry). Notes never
+    affect availability or capacity."""
+    try:
+        note = create_note(db, staff, table_id, content=payload.content, expires_at=payload.expires_at)
+    except TableNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookingValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return to_note_response(note)
+
+
+@router.delete("/notes/{note_id}", status_code=204)
+def delete_table_note(
+    note_id: int,
+    staff: StaffSession = Depends(get_current_staff),
+    db: Session = Depends(get_db),
+):
+    """Delete a staff note (scoped to the staff member's restaurant)."""
+    try:
+        delete_note(db, staff, note_id)
+    except NoteNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return None

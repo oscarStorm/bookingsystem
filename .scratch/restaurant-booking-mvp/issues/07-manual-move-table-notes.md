@@ -4,8 +4,8 @@
 
 **Blocked by:** 06.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Move preserves reservation id/times/customer/token and changes only allocations, atomically
-- [ ] Move is rejected for locked or already-started reservations
-- [ ] Table notes can be created, listed, and deleted with optional expiry; notes never affect availability or capacity
+- [x] Move preserves reservation id/times/customer/token and changes only allocations, atomically
+- [x] Move is rejected for locked or already-started reservations
+- [x] Table notes can be created, listed, and deleted with optional expiry; notes never affect availability or capacity

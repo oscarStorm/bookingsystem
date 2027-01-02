@@ -9,6 +9,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.schemas.reservation import MAX_CUSTOMER_NOTE_LENGTH, AllocatedTable
 
 MAX_OVERRIDE_REASON_LENGTH = 500
+MAX_NOTE_LENGTH = 2000
 
 
 class AdminReservationCreate(BaseModel):
@@ -27,6 +28,29 @@ class AdminReservationCreate(BaseModel):
     phone: str | None = Field(default=None, min_length=3, max_length=50)
     customer_note: str | None = Field(default=None, max_length=MAX_CUSTOMER_NOTE_LENGTH)
     override_reason: str | None = Field(default=None, max_length=MAX_OVERRIDE_REASON_LENGTH)
+
+
+class MoveRequest(BaseModel):
+    """Staff move (ADR-0006): the target allocation as a list of table ids —
+    a single table or one same-enclave combination."""
+
+    table_ids: list[int] = Field(min_length=1)
+
+
+class TableNoteCreate(BaseModel):
+    """A staff note on a table; expires_at is optional and must be future."""
+
+    content: str = Field(min_length=1, max_length=MAX_NOTE_LENGTH)
+    expires_at: datetime | None = None
+
+
+class TableNoteResponse(BaseModel):
+    id: int
+    table_id: int
+    staff_id: int
+    content: str
+    created_at: datetime
+    expires_at: datetime | None
 
 
 class CustomerContact(BaseModel):
