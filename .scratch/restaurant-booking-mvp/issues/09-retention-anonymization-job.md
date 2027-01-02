@@ -4,8 +4,8 @@
 
 **Blocked by:** 07.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Fixture reservations 91 days past cancellation/date: the job nulls the PII fields, stamps anonymized_at, and deletes the customer row in one transaction; reservation rows remain
-- [ ] Reservations within 90 days are untouched; expired table notes are deleted, unexpired notes kept
-- [ ] The script is runnable standalone (e.g. as a cron job or Render scheduled job)
+- [x] Fixture reservations 91 days past cancellation/date: the job nulls the PII fields, stamps anonymized_at, and deletes the customer row in one transaction; reservation rows remain
+- [x] Reservations within 90 days are untouched; expired table notes are deleted, unexpired notes kept
+- [x] The script is runnable standalone (e.g. as a cron job or Render scheduled job)
