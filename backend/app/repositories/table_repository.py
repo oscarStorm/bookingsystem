@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import RestaurantTable, TableNote
+from app.models import RestaurantTable, TableEnclave, TableNote
 
 
 def get_table(db: Session, restaurant_id: int, table_id: int) -> RestaurantTable | None:
@@ -13,6 +13,53 @@ def get_table(db: Session, restaurant_id: int, table_id: int) -> RestaurantTable
             RestaurantTable.id == table_id,
             RestaurantTable.restaurant_id == restaurant_id,
         )
+    )
+
+
+def get_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
+    """All tables of the restaurant (active and inactive), by table number —
+    the settings list (ticket 12)."""
+    return list(
+        db.scalars(
+            select(RestaurantTable)
+            .where(RestaurantTable.restaurant_id == restaurant_id)
+            .order_by(RestaurantTable.table_number)
+        ).all()
+    )
+
+
+def get_table_by_number(db: Session, restaurant_id: int, table_number: int) -> RestaurantTable | None:
+    """One table by its number within the restaurant (uniqueness check)."""
+    return db.scalar(
+        select(RestaurantTable).where(
+            RestaurantTable.restaurant_id == restaurant_id,
+            RestaurantTable.table_number == table_number,
+        )
+    )
+
+
+def get_enclave(db: Session, restaurant_id: int, enclave_id: int) -> TableEnclave | None:
+    """One enclave, scoped to the restaurant (None -> invalid for this restaurant)."""
+    return db.scalar(
+        select(TableEnclave).where(
+            TableEnclave.id == enclave_id,
+            TableEnclave.restaurant_id == restaurant_id,
+        )
+    )
+
+
+def lock_all_restaurant_tables(db: Session, restaurant_id: int) -> list[RestaurantTable]:
+    """Lock ALL table rows of the restaurant (active and inactive) FOR UPDATE in
+    sorted id order — the settings path (ticket 12) mutates table rows too,
+    so it locks the same table set, in the same order, as the booking paths
+    (ADR-0002) to stay deadlock-free against concurrent bookings."""
+    return list(
+        db.scalars(
+            select(RestaurantTable)
+            .where(RestaurantTable.restaurant_id == restaurant_id)
+            .order_by(RestaurantTable.id)
+            .with_for_update()
+        ).all()
     )
 
 

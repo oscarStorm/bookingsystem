@@ -5,7 +5,7 @@ from datetime import datetime
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Reservation, ReservationTableAllocation, RestaurantTable
@@ -122,6 +122,45 @@ def get_reservation_by_id(db: Session, restaurant_id: int, reservation_id: int) 
 def get_reservation(db: Session, reservation_id: int) -> Reservation | None:
     """One reservation by id (no restaurant scoping — used by the email path)."""
     return db.scalar(select(Reservation).where(Reservation.id == reservation_id))
+
+
+def get_active_future_reservations_on_table(
+    db: Session, table_id: int, now: datetime
+) -> list[Reservation]:
+    """Active reservations starting after `now` that have an allocation row on
+    `table_id` — the ones whose party still needs the table's capacity
+    (settings validation, ticket 12)."""
+    stmt = (
+        select(Reservation)
+        .join(
+            ReservationTableAllocation,
+            ReservationTableAllocation.reservation_id == Reservation.id,
+        )
+        .where(
+            ReservationTableAllocation.table_id == table_id,
+            Reservation.status == "active",
+            ReservationTableAllocation.is_active.is_(True),
+            Reservation.starts_at > now,
+        )
+        .order_by(Reservation.id)
+    )
+    seen: set[int] = set()
+    result: list[Reservation] = []
+    for reservation in db.scalars(stmt).all():
+        if reservation.id not in seen:
+            seen.add(reservation.id)
+            result.append(reservation)
+    return result
+
+
+def count_allocations_on_table(db: Session, table_id: int) -> int:
+    """How many allocation rows (any reservation, any status) reference the
+    table — a table with history cannot be deleted (settings, ticket 12)."""
+    return db.scalar(
+        select(func.count())
+        .select_from(ReservationTableAllocation)
+        .where(ReservationTableAllocation.table_id == table_id)
+    ) or 0
 
 
 def mark_confirmation_email_sent(db: Session, reservation_id: int, sent_at: datetime) -> bool:

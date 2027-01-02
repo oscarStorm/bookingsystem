@@ -4,8 +4,8 @@
 
 **Blocked by:** 02, 06.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Changing a booking rule via the API changes availability output with no code change (proven by pytest)
-- [ ] Invalid configurations are rejected with clear errors (e.g. start ≥ kitchen close, table capacity below existing reservations)
-- [ ] Endpoints require staff authentication and are scoped to the staff member's restaurant
+- [x] Changing a booking rule via the API changes availability output with no code change (proven by pytest)
+- [x] Invalid configurations are rejected with clear errors (e.g. start ≥ kitchen close, table capacity below existing reservations)
+- [x] Endpoints require staff authentication and are scoped to the staff member's restaurant
