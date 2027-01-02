@@ -2,13 +2,15 @@
 manage-token cancellation endpoints. All real work happens in the service
 layer — the API only does HTTP (params -> service -> DTO -> response)."""
 
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.services.email import resolve_email_base_url, send_confirmation_task
 from app.schemas.reservation import (
     AllocatedTable,
     ConflictResponse,
@@ -28,6 +30,10 @@ from app.services.booking import (
 )
 
 router = APIRouter(prefix="/api", tags=["reservations"])
+
+logger = logging.getLogger(__name__)
+
+
 
 
 def to_response(result: ReservationResult) -> ReservationResponse:
@@ -55,12 +61,18 @@ def to_response(result: ReservationResult) -> ReservationResponse:
 
 
 @router.post("/reservations", status_code=201, response_model=ReservationResponse)
-def post_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
+def post_reservation(
+    payload: ReservationCreate,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Create an online reservation: 201 with the reservation, its tables and
     the manage-token cancellation link; 400 on invalid input (bad email, party
     size out of range, note too long, unbookable slot, party above the online
     maximum -> contact-the-restaurant message); 409 with alternative slots on
-    conflict."""
+    conflict. After the commit, the single confirmation email is sent
+    (ADR-0008) — email failure never changes the 201 or hides the link."""
     try:
         result = create_reservation(
             db,
@@ -82,6 +94,13 @@ def post_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
                 detail=str(exc), alternative_slots=exc.alternative_slots
             ).model_dump(mode="json"),
         )
+    # Post-commit confirmation email (ADR-0008), decoupled from the response:
+    # runs as a background task with its own DB session, only after the reservation
+    # committed. The service decides whether anything is due; any failure leaves
+    # the reservation valid and the link is still returned.
+    base_url = resolve_email_base_url(str(request.base_url))
+    if base_url is not None:
+        background_tasks.add_task(send_confirmation_task, result.id, base_url)
     return to_response(result)
 
 
