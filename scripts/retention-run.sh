@@ -18,12 +18,17 @@ if [ "$ENVIRONMENT" = "production" ]; then
   echo "       python -m scripts.retention   (with the production DATABASE_URL)" >&2
   exit 1
 fi
-if [ "$POSTGRES_HOST" != "127.0.0.1" ]; then
-  echo "error: POSTGRES_HOST must be exactly 127.0.0.1 (the Compose-published address);" >&2
-  echo "       got '$POSTGRES_HOST'. Refusing to run the retention job against an" >&2
-  echo "       unexpected host." >&2
-  exit 1
-fi
+# The host must be exactly the address the Compose db publishes on, so another
+# local PostgreSQL instance (e.g. the legacy .pg server) can never be targeted.
+require_compose_host
+case "$POSTGRES_DB" in
+  "" | postgres | template0 | template1)
+    echo "error: POSTGRES_DB='$POSTGRES_DB' is not an expected local application database." >&2
+    echo "       The retention job only targets the Compose app database" >&2
+    echo "       (default 'bookingsystem'), never a maintenance database." >&2
+    exit 1
+    ;;
+esac
 
 require_docker
 if ! docker_db_running; then

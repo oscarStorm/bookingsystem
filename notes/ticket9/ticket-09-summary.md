@@ -39,9 +39,10 @@ container's published port — same safeguard style as `db-seed.sh`.
 
 ## Testing
 
-`backend/tests/test_retention.py` (9 tests): 91-days-past-cancellation and
+`backend/tests/test_retention.py` (11 tests): 91-days-past-cancellation and
 91-days-past-start anonymization, the exact 90-day boundary (due) vs 89 days
-(untouched), recent/future reservations untouched, expired vs unexpired vs
-permanent table notes, idempotent second run, full rollback on mid-run failure,
-manage token no longer resolves after anonymization, staff (phone) reservations
-anonymized too, and the standalone `python -m scripts.retention` entry point.
+(untouched), configurable retention window, recent/future reservations
+untouched, expired vs unexpired vs permanent table notes, idempotent second
+run, full rollback on mid-run failure, manage token no longer resolves after
+anonymization, staff (phone) reservations anonymized too, and the standalone
+`python -m scripts.retention` entry point.

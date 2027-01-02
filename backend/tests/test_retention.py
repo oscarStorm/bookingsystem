@@ -126,6 +126,16 @@ def test_expired_table_notes_deleted_unexpired_and_permanent_kept(seeded):
     assert remaining == {"still valid", "no expiry"}
 
 
+def test_retention_days_is_configurable(seeded):
+    """The retention window is a parameter (default 90), not hardcoded behavior."""
+    db = seeded
+    reservation = _make(db, age_days=45, status="cancelled")
+
+    assert run_retention(db, now=NOW, retention_days=90).anonymized_reservations == 0
+    assert run_retention(db, now=NOW, retention_days=30).anonymized_reservations == 1
+    assert _get(db, reservation.id).anonymized_at == NOW
+
+
 def test_run_twice_is_idempotent(seeded):
     db = seeded
     _make(db, age_days=91, status="cancelled")

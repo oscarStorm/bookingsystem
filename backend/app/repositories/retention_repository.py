@@ -31,20 +31,23 @@ def get_reservations_due_for_anonymization(db: Session, cutoff: datetime) -> lis
     return list(db.scalars(stmt).all())
 
 
-def anonymize_reservation(db: Session, reservation: Reservation, anonymized_at: datetime) -> None:
+def anonymize_reservation(db: Session, reservation: Reservation, anonymized_at: datetime) -> bool:
     """Clear the personal data on one reservation (customer reference, customer
     note, manage token), stamp anonymized_at, and delete the reservation's
     dedicated customer row. The reservation row itself is preserved for
     statistics. The customer_id FK is ON DELETE SET NULL, but we null it
-    explicitly first so the update does not depend on FK behaviour."""
+    explicitly first so the update does not depend on FK behaviour.
+    Returns True when a customer row was deleted."""
     customer_id = reservation.customer_id
     reservation.customer_id = None
     reservation.customer_note = None
     reservation.manage_token = None
     reservation.anonymized_at = anonymized_at
-    if customer_id is not None:
-        # Autoflush persists the reservation update before this delete runs.
-        db.execute(delete(Customer).where(Customer.id == customer_id))
+    if customer_id is None:
+        return False
+    # Autoflush persists the reservation update before this delete runs.
+    db.execute(delete(Customer).where(Customer.id == customer_id))
+    return True
 
 
 def delete_expired_table_notes(db: Session, now: datetime) -> int:

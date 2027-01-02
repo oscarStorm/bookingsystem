@@ -50,11 +50,7 @@ def run_retention(
     cutoff = now - timedelta(days=retention_days)
 
     due = get_reservations_due_for_anonymization(db, cutoff)
-    deleted_customers = 0
-    for reservation in due:
-        if reservation.customer_id is not None:
-            deleted_customers += 1
-        anonymize_reservation(db, reservation, now)
+    deleted_customers = sum(1 for r in due if anonymize_reservation(db, r, now))
     deleted_notes = delete_expired_table_notes(db, now)
 
     db.commit()
