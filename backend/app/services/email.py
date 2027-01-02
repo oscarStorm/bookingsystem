@@ -1,16 +1,24 @@
 """Confirmation email (ticket 08, ADR-0008): exactly one email per online
-reservation, sent via Resend AFTER the booking transaction has committed.
+reservation, sent via Resend AFTER the booking transaction has committed
+(the API schedules it as a FastAPI BackgroundTask with its own session).
 
 - The API key comes from env vars only (RESEND_API_KEY), never from git.
+- Resend's `Idempotency-Key` header carries a stable per-reservation key
+  (`reservation-{id}-confirmation`), so a retry after a lost response is
+  deduplicated provider-side within Resend's 24-hour idempotency window.
 - `email_sent_at` records provider acceptance; the row is locked FOR UPDATE
   and re-checked, so a resend attempt is a no-op and concurrent sends cannot
   send twice.
 - Email failure never blocks or invalidates the booking: the provider call is
-  wrapped, and on any failure the send transaction is rolled back and False
-  is returned. The on-screen confirmation shows the cancellation link regardless.
+  wrapped, and on any failure the send transaction is rolled back and False is
+  returned. The on-screen confirmation shows the cancellation link regardless.
 - The email contains the reservation details and the manage-token cancellation
-  link — never the customer note (no allergy or other sensitive content).
+  link — never the customer note (no allergy or other sensitive content) and
+  never table/allocation details (reservations may be reassigned without
+  customer notification, ADR-0005/0006).
 - Without RESEND_API_KEY (local dev default) sending is disabled.
+- In production the cancellation link must come from a trusted, explicitly
+  configured HTTPS PUBLIC_BASE_URL — never from the incoming request host.
 """
 
 import html
@@ -25,19 +33,22 @@ from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
 from app.models import Customer, Reservation
-from app.repositories.reservation_repository import get_allocations_for_reservation
 from app.repositories.restaurant_repository import get_restaurant_by_id
-
-RESEND_API_URL = "https://api.resend.com/emails"
 
 logger = logging.getLogger(__name__)
 
+RESEND_API_URL = "https://api.resend.com/emails"
+
+
+def idempotency_key(reservation_id: int) -> str:
+    """Stable, unique per reservation confirmation: retries of the same send
+    carry the same key, so Resend deduplicates them (24-hour window)."""
+    return f"reservation-{reservation_id}-confirmation"
+
 
 def _email_payload(
-    db: Session,
     restaurant,
     *,
-    reservation_id: int,
     starts_at: datetime,
     ends_at: datetime,
     party_size: int,
@@ -46,27 +57,20 @@ def _email_payload(
     customer_name: str,
     base_url: str,
 ) -> dict:
-    """Build the Resend API payload. The customer note is deliberately never
-    included — emails must not carry allergy or other sensitive note content."""
+    """Build the Resend API payload. Deliberately excludes the customer note
+    (sensitive content) and all table/allocation details (reassignment may change
+    them after confirmation)."""
     link = f"{base_url.rstrip('/')}/api/reservations/cancel/{manage_token}"
     tz = ZoneInfo(restaurant.timezone)
     local_start = starts_at.astimezone(tz)
     local_end = ends_at.astimezone(tz)
-    table_list = (
-        ", ".join(
-            f"table {table.table_number}"
-            for _allocation, table in get_allocations_for_reservation(db, reservation_id)
-        )
-        or "—"
-    )
     subject = f"Reservation confirmed — {restaurant.name}"
     text = (
         f"Hello {customer_name},\n\n"
         f"Your reservation at {restaurant.name} is confirmed:\n\n"
         f"  Date:       {local_start:%A %d %B %Y}\n"
         f"  Time:       {local_start:%H:%M} – {local_end:%H:%M} ({restaurant.timezone})\n"
-        f"  Party size: {party_size}\n"
-        f"  Table(s):   {table_list}\n\n"
+        f"  Party size: {party_size}\n\n"
         f"To cancel, open this link:\n{link}\n\n"
         f"We look forward to seeing you!\n"
     )
@@ -80,7 +84,6 @@ def _email_payload(
         f"<li>Date: {local_start:%A %d %B %Y}</li>"
         f"<li>Time: {local_start:%H:%M} – {local_end:%H:%M} ({restaurant.timezone})</li>"
         f"<li>Party size: {party_size}</li>"
-        f"<li>Table(s): {table_list}</li>"
         f"</ul>"
         f"<p>To cancel, open this link:<br><a href=\"{safe_link}\">{safe_link}</a></p>"
         f"<p>We look forward to seeing you!</p>"
@@ -125,13 +128,8 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         db.rollback()
         return False
 
-    # The row lock is held across the provider call on purpose: it is what
-    # makes the send exactly-once (concurrent senders serialize, then see
-    # email_sent_at set and no-op).
     payload = _email_payload(
-        db,
         restaurant,
-        reservation_id=row.id,
         starts_at=row.starts_at,
         ends_at=row.ends_at,
         party_size=row.party_size,
@@ -140,16 +138,27 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         customer_name=customer.name,
         base_url=base_url,
     )
+    # The row lock is held across the provider call on purpose: it is what makes
+    # the send exactly-once locally (concurrent senders serialize, then see
+    # email_sent_at set and no-op). The Idempotency-Key additionally protects
+    # against a lost response followed by a retry (Resend dedupes for 24 h).
     try:
         response = httpx.post(
             RESEND_API_URL,
-            headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+            headers={
+                "Authorization": f"Bearer {settings.resend_api_key}",
+                "Idempotency-Key": idempotency_key(reservation_id),
+            },
             json=payload,
             timeout=10.0,
         )
         response.raise_for_status()
     except Exception:
-        logger.exception("Confirmation email to %s failed; booking %s stays valid", customer.email, reservation_id)
+        logger.exception(
+            "Confirmation email to %s failed; booking %s stays valid",
+            customer.email,
+            reservation_id,
+        )
         db.rollback()  # provider failure: booking stays valid, nothing recorded
         return False
     row.email_sent_at = datetime.now(timezone.utc)

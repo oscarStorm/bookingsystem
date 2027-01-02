@@ -41,3 +41,24 @@ Staff-created reservations have no manage token and get no email (tested).
 (default Resend test sender — override with a verified domain in prod),
 `PUBLIC_BASE_URL` (prod, e.g. the onrender.com URL; locally falls back to the
 request base URL).
+
+## Hardening round (independent review findings, all fixed + tested)
+
+1. **Provider idempotency**: every send carries Resend's `Idempotency-Key:
+   reservation-{id}-confirmation`. Regression test simulates provider
+   acceptance followed by a lost response + retry: the provider accepts
+   exactly one email; `email_sent_at` protection kept. ADR-0008 documents the
+   24-hour idempotency window and that exactly-once delivery is not
+   unconditional.
+2. **Non-blocking**: the send is a FastAPI `BackgroundTask` with its own DB
+   session, started only after the booking commit — a slow/unavailable provider
+   never delays the 201/confirmation. Documented limitation: in-process
+   task, so a crash before it runs loses the email (no outbox in the MVP).
+   Task failure is isolated from the booking response (tested).
+3. **Trusted links**: in production, email links use only a configured HTTPS
+   `PUBLIC_BASE_URL` (never the request host); missing → email skipped, booking
+   still 201 (tested both ways).
+4. **No table numbers in emails**: text+HTML contain restaurant, customer,
+   date, local time, party size, cancellation link only — tests assert neither
+   body contains table/allocation info (reassignment may change them without
+   notice). Staff still see allocations in the admin API.

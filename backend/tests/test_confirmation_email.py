@@ -108,6 +108,9 @@ def test_online_booking_sends_one_email_and_sets_email_sent_at(client, seeded, s
     # the customer note (sensitive) is never included
     assert "allergic" not in mail["text"] and "allergic" not in mail["html"]
     assert "nuts" not in mail["text"] and "nuts" not in mail["html"]
+    # table/allocation details are never exposed (reassignment may change them)
+    assert "table" not in mail["text"].lower()
+    assert "table" not in mail["html"].lower()
 
 
 def test_resend_attempt_is_a_noop(client, seeded, sent_emails):
@@ -222,3 +225,121 @@ def test_staff_created_reservation_gets_no_email(client, seeded, sent_emails):
     )
     assert response.status_code == 201
     assert sent_emails == []  # no manage token -> no confirmation email
+
+
+# ------------------------------------------------- hardening (ticket 08)
+
+
+class FakeResendProvider:
+    """Simulates Resend incl. Idempotency-Key deduplication: an accepted key
+    is only ever accepted once; a replayed key returns the cached response."""
+
+    def __init__(self):
+        self.requests = []  # (idempotency_key, payload)
+        self.accepted_keys = set()
+        self.lose_first_response = False
+
+    def post(self, url, headers=None, json=None, timeout=None):
+        key = headers.get("Idempotency-Key")
+        self.requests.append((key, json))
+        if key in self.accepted_keys:
+            return FakeResponse()  # deduplicated replay: no new send
+        self.accepted_keys.add(key)
+
+        class _Resp(FakeResponse):
+            def raise_for_status(self):
+                if provider.lose_first_response:
+                    provider.lose_first_response = False
+                    raise email_mod.httpx.HTTPError("response lost after acceptance")
+                return None
+
+        provider = self
+        return _Resp()
+
+
+class FakeResponse:
+    def raise_for_status(self):
+        return None
+
+
+def _patch_email_settings(monkeypatch, provider, environment="test", public_base_url=None):
+    monkeypatch.setattr(email_mod.httpx, "post", provider.post)
+    settings = Settings(
+        environment=environment,  # type: ignore[arg-type]
+        database_url="postgresql://u:p@localhost/db",
+        secret_key="s",
+        resend_api_key="re_test_key",
+        public_base_url=public_base_url,
+    )
+    monkeypatch.setattr(email_mod, "get_settings", lambda: settings)
+    import app.api.reservations as reservations_mod
+
+    monkeypatch.setattr(reservations_mod, "get_settings", lambda: settings)
+    return settings
+
+
+def test_idempotency_key_dedupes_lost_response_retry(db_session, seeded, monkeypatch):
+    provider = FakeResendProvider()
+    provider.lose_first_response = True  # accepted, but the HTTP response is lost
+    _patch_email_settings(monkeypatch, provider)
+
+    evening = next_weekday(1)
+    body = client_post_reservation(db_session, evening)
+    rid = body["id"]
+
+    # first attempt: provider accepts, response lost -> rollback, nothing marked
+    assert send_confirmation_if_due(db_session, rid, "http://testserver/") is False
+    assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is None
+    # retry with the same reservation: same Idempotency-Key -> provider dedupes
+    assert send_confirmation_if_due(db_session, rid, "http://testserver/") is True
+
+    assert len(provider.requests) == 2
+    assert provider.requests[0][0] == provider.requests[1][0] == f"reservation-{rid}-confirmation"
+    assert len(provider.accepted_keys) == 1  # the provider accepted exactly one email
+    assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is not None
+
+
+def test_production_requires_trusted_https_public_base_url(client, seeded, monkeypatch):
+    provider = FakeResendProvider()
+    # production WITHOUT PUBLIC_BASE_URL: booking succeeds, but no email is sent
+    _patch_email_settings(monkeypatch, provider, environment="production", public_base_url=None)
+    evening = next_weekday(1)
+    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    assert response.status_code == 201
+    assert response.json()["cancellation_link"]
+    assert provider.requests == []
+    rid = response.json()["id"]
+    assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is None
+
+
+def test_production_uses_configured_https_public_base_url(client, seeded, monkeypatch):
+    provider = FakeResendProvider()
+    _patch_email_settings(
+        monkeypatch, provider, environment="production", public_base_url="https://demo.example.com"
+    )
+    evening = next_weekday(1)
+    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    assert response.status_code == 201
+    rid = response.json()["id"]
+    token = response.json()["manage_token"]
+    assert len(provider.requests) == 1
+    mail = provider.requests[0][1]
+    # the link uses the trusted configured base, not the incoming request host
+    assert f"https://demo.example.com/api/reservations/cancel/{token}" in mail["text"]
+    assert "testserver" not in mail["text"] and "testserver" not in mail["html"]
+    assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is not None
+
+
+def test_background_task_failure_does_not_affect_booking_response(client, seeded, monkeypatch):
+    # the email runs in a background task with its own session; even if it blows
+    # up, the customer-facing 201 + cancellation link are unaffected
+    import app.api.reservations as reservations_mod
+
+    def boom(db, reservation_id, base_url):
+        raise RuntimeError("email subsystem exploded")
+
+    monkeypatch.setattr(reservations_mod, "send_confirmation_if_due", boom)
+    evening = next_weekday(1)
+    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    assert response.status_code == 201
+    assert response.json()["cancellation_link"]
