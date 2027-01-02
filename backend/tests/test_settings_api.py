@@ -267,10 +267,10 @@ def test_table_crud(client, seeded):
     created = response.json()
     assert created["table_number"] == 8 and created["is_active"] is True
 
-    # duplicate number -> 400; unknown enclave -> 400; valid enclave -> 201
+    # duplicate number -> 409; unknown enclave -> 400; valid enclave -> 201
     assert client.post(
         "/api/admin/settings/tables", json={"table_number": 8, "capacity": 2}
-    ).status_code == 400
+    ).status_code == 409
     assert client.post(
         "/api/admin/settings/tables", json={"table_number": 9, "capacity": 2, "enclave_id": 999}
     ).status_code == 400
@@ -294,6 +294,19 @@ def test_table_crud(client, seeded):
     seeded.add(make_reservation(seeded, [1], local(next_weekday(2), time(17, 30)), party_size=4))
     seeded.commit()
     assert client.delete("/api/admin/settings/tables/1").status_code == 400
+
+
+def test_duplicate_table_number_race_hits_unique_constraint(client, seeded, monkeypatch):
+    """If the pre-check is overtaken by a concurrent create, the DB unique
+    constraint is the backstop and the API still answers 409 (translated in
+    the service, with rollback — never a raw IntegrityError from the API)."""
+    import app.services.settings as settings_service
+
+    login(client)
+    monkeypatch.setattr(settings_service, "get_table_by_number", lambda db, rid, n: None)
+    response = client.post("/api/admin/settings/tables", json={"table_number": 1, "capacity": 2})
+    assert response.status_code == 409
+    assert "already exists" in response.json()["detail"]
 
 
 def test_shrink_below_existing_reservation_rejected_and_deactivate_guarded(client, seeded):

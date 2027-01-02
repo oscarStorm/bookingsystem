@@ -37,11 +37,13 @@ deactivating a table likewise change availability.
 
 ## Testing
 
-`backend/tests/test_settings_api.py` (16 tests): 401 on every endpoint without
+`backend/tests/test_settings_api.py` (17 tests): 401 on every endpoint without
 a session; seed values returned; rule-change → availability proof; invalid
 rules/hours rejected with 400 (incl. open ≥ kitchen close); next-day closing
 allowed; table CRUD + duplicate number + unknown enclave; shrink-below-
 reservation and deactivate-with-reservations guards; delete-with-history
-guard; deactivated table disappears from availability; restaurant update +
-bad timezone/horizon; and restaurant scoping (a second restaurant's staff
-sees only its own data, 404 on the seeded restaurant's tables).
+guard; deactivated table disappears from availability; duplicate table
+number → 409 both via the pre-check and via the unique-constraint race backstop
+(translated in the service with rollback, never in the API layer); restaurant
+update + bad timezone/horizon; and restaurant scoping (a second restaurant's
+staff sees only its own data, 404 on the seeded restaurant's tables).

@@ -7,7 +7,6 @@ HTTP (params -> service -> DTO -> response); all validation lives in the
 settings service."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
@@ -27,6 +26,7 @@ from app.services.auth import StaffSession
 from app.services.booking import BookingValidationError
 from app.services.settings import (
     BookingRulesInfo,
+    DuplicateTableNumberError,
     OpeningHoursDay,
     RestaurantInfo,
     SettingsNotFoundError,
@@ -251,8 +251,8 @@ def post_table(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BookingValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except IntegrityError as exc:
-        raise HTTPException(status_code=409, detail="Table number already exists") from exc
+    except DuplicateTableNumberError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _table_response(info)
 
 
@@ -282,6 +282,8 @@ def patch_table(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BookingValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except DuplicateTableNumberError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _table_response(info)
 
 

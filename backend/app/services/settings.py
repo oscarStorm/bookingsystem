@@ -27,7 +27,9 @@ from datetime import datetime, time, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from psycopg.errors import UniqueViolation
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import BookingRules, OpeningHours, Restaurant, RestaurantTable, TableEnclave
@@ -56,6 +58,10 @@ WEEKDAYS = tuple(range(7))  # 0 = Monday … 6 = Sunday
 
 class SettingsNotFoundError(Exception):
     """Unknown table/hours/rules for this restaurant -> HTTP 404."""
+
+
+class DuplicateTableNumberError(Exception):
+    """The table number already exists in this restaurant -> HTTP 409."""
 
 
 class RestaurantInfo(NamedTuple):
@@ -159,7 +165,13 @@ def update_restaurant_settings(
     restaurant. The timezone must be a valid IANA name; the horizon must be
     positive."""
     restaurant = _require_restaurant(db, staff)
-    lock_all_restaurant_tables(db, staff.restaurant_id)  # consistent lock order (ADR-0002)
+    # Lock the restaurant row itself (this endpoint mutates no table rows).
+    db.scalar(
+        select(Restaurant)
+        .where(Restaurant.id == restaurant.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if timezone_name is not None:
         try:
             ZoneInfo(timezone_name)
@@ -213,16 +225,16 @@ def update_booking_rules(
     for field, value in values.items():
         if value is not None:
             setattr(rules, field, value)
-    if rules.slot_interval_minutes < 1:
-        raise BookingValidationError("slot_interval_minutes must be at least 1")
-    if rules.reservation_duration_minutes < 1:
-        raise BookingValidationError("reservation_duration_minutes must be at least 1")
-    if rules.buffer_minutes < 0:
-        raise BookingValidationError("buffer_minutes must not be negative")
-    if rules.max_online_party_size < 1:
-        raise BookingValidationError("max_online_party_size must be at least 1")
-    if rules.max_seatings_per_table < 1:
-        raise BookingValidationError("max_seatings_per_table must be at least 1")
+    minimums = {
+        "slot_interval_minutes": 1,
+        "reservation_duration_minutes": 1,
+        "buffer_minutes": 0,
+        "max_online_party_size": 1,
+        "max_seatings_per_table": 1,
+    }
+    for field, minimum in minimums.items():
+        if getattr(rules, field) < minimum:
+            raise BookingValidationError(f"{field} must be at least {minimum}")
     if rules.first_seating_start > rules.first_seating_last_start:
         raise BookingValidationError(
             "first_seating_start must not be after first_seating_last_start"
@@ -337,7 +349,7 @@ def create_table(
         raise BookingValidationError("table_number must be at least 1")
     _require_enclave(db, restaurant.id, enclave_id)
     if get_table_by_number(db, restaurant.id, table_number) is not None:
-        raise BookingValidationError(f"Table number {table_number} already exists")
+        raise DuplicateTableNumberError(f"Table number {table_number} already exists")
     table = RestaurantTable(
         restaurant_id=restaurant.id,
         table_number=table_number,
@@ -347,7 +359,16 @@ def create_table(
         is_active=is_active,
     )
     db.add(table)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Race backstop: the pre-check above can be overtaken by a concurrent
+        # create — the unique constraint is the hard guarantee. DB errors are
+        # translated here, never in the API layer.
+        if not isinstance(exc.orig, UniqueViolation):
+            raise
+        db.rollback()
+        raise DuplicateTableNumberError(f"Table number {table_number} already exists") from exc
     return _to_table_info(table)
 
 
@@ -400,7 +421,7 @@ def update_table(
         if table_number < 1:
             raise BookingValidationError("table_number must be at least 1")
         if table_number != table.table_number and get_table_by_number(db, restaurant.id, table_number):
-            raise BookingValidationError(f"Table number {table_number} already exists")
+            raise DuplicateTableNumberError(f"Table number {table_number} already exists")
         table.table_number = table_number
     if capacity is not None:
         if capacity < 1:
@@ -418,7 +439,13 @@ def update_table(
         table.is_active = False
     elif is_active:
         table.is_active = True
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        if not isinstance(exc.orig, UniqueViolation):
+            raise
+        db.rollback()
+        raise DuplicateTableNumberError(f"Table number {table.table_number} already exists") from exc
     return _to_table_info(table)
 
 
