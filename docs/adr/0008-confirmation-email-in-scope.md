@@ -26,10 +26,19 @@ included in emails.
   independent database session, started only after the booking commit, so a
   slow or unavailable provider never delays the customer-facing confirmation.
   Limitation: the task is in-process — a crash/restart before it runs means the
-  email is never sent (no persistent outbox in the MVP). Locking note: the
-  reservation row is held FOR UPDATE across the provider call (up to its 10 s
-  timeout) to keep the send exactly-once locally; this can briefly block
-  operations on that one reservation (cancel/move/lock), never the booking path.
+  email is never sent (no persistent outbox in the MVP).
+- **Locking:** sender coordination uses a per-reservation PostgreSQL
+  transaction-scoped advisory lock (`pg_try_advisory_xact_lock`) with the
+  documented namespace `0x45D1` (key = namespace << 32 | reservation_id) —
+  NOT a reservation row lock. A row lock held across the Resend HTTP call
+  would block the booking path, which locks all of the evening's reservation
+  rows FOR UPDATE. The advisory lock is auto-released at commit/rollback and is
+  never taken by booking/cancel/move. `email_sent_at` is written with a
+  conditional UPDATE (`WHERE email_sent_at IS NULL`), so concurrent
+  cancellation or the future anonymization job can never have their state
+  overwritten. Remaining limitation: advisory locks are per-database and
+  transaction-scoped, so a sender crash mid-send releases the lock and a retry
+  relies on the Idempotency-Key (24 h window) for provider-side dedup.
 - **Trusted links:** in production, cancellation links in emails are built only
   from a configured HTTPS `PUBLIC_BASE_URL`, never from the incoming request
   host; if it is missing, the email is skipped (logged) and the reservation stays

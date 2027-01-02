@@ -29,7 +29,7 @@ Staff-created reservations have no manage token and get no email (tested).
 
 ## Testing
 
-- 11 new HTTP seam tests (`test_confirmation_email.py`): one email + `email_sent_at`
+- 13 new HTTP seam tests (`test_confirmation_email.py`): one email + `email_sent_at`
   set + link on screen; resend no-op; concurrent send exactly once;
   provider failure → 201 + link + `email_sent_at` NULL; no API key → no email but
   201; HTML escaping; staff bookings get no email.
@@ -62,3 +62,21 @@ request base URL).
    date, local time, party size, cancellation link only — tests assert neither
    body contains table/allocation info (reassignment may change them without
    notice). Staff still see allocations in the admin API.
+
+## Concurrency hardening (independent review finding, fixed + regression-tested)
+
+The confirmation email previously held a reservation **row** lock across the
+Resend HTTP call; since the booking path locks all of the evening's
+reservation rows FOR UPDATE, a pending email blocked other customers'
+reservations for the same evening (reproduced as LockNotAvailable).
+
+Now sender coordination uses a per-reservation **transaction-scoped advisory
+lock** (`pg_try_advisory_xact_lock`, documented namespace `0x45D1`, key =
+namespace<<32 | reservation_id) — never taken by the booking path, released
+at commit/rollback. `email_sent_at` is written via a conditional UPDATE
+(`WHERE email_sent_at IS NULL`), so concurrent cancellation/anonymization
+state can never be overwritten. Regression test: provider paused mid-call,
+second reservation for the same evening from an independent session (with a
+lock timeout) succeeds before the provider is released — verified to FAIL with
+the old row lock. ADR-0008 updated with the locking behaviour and remaining
+limitations.

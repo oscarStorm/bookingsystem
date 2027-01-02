@@ -357,3 +357,79 @@ def test_background_task_failure_does_not_affect_booking_response(client, seeded
     response = client.post("/api/reservations", json=booking_payload(seeded, evening))
     assert response.status_code == 201
     assert response.json()["cancellation_link"]
+
+
+def test_background_email_does_not_block_concurrent_booking(db_session, db_engine, seeded, monkeypatch):
+    """Regression: the confirmation email must not hold a reservation ROW lock
+    across the Resend HTTP call — the booking path locks all of the evening's
+    reservation rows FOR UPDATE, so a row lock would block other customers'
+    reservations for the same evening (LockNotAvailable). Sender coordination
+    uses a per-reservation advisory lock instead."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from app.services.booking import create_reservation
+
+    evening = next_weekday(1)
+    first = client_post_reservation(db_session, evening)
+    rid = first["id"]
+
+    provider_started = threading.Event()
+    release_provider = threading.Event()
+    sent = []
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+    def paused_post(url, headers=None, json=None, timeout=None):
+        provider_started.set()
+        assert release_provider.wait(timeout=30)
+        sent.append(json)
+        return _Resp()
+
+    monkeypatch.setattr(email_mod.httpx, "post", paused_post)
+    monkeypatch.setattr(
+        email_mod,
+        "get_settings",
+        lambda: Settings(
+            environment="test",
+            database_url="postgresql://u:p@localhost/db",
+            secret_key="s",
+            resend_api_key="re_test_key",
+        ),
+    )
+
+    outcomes = []
+
+    def send_email():
+        with Session(bind=db_engine) as s:
+            outcomes.append(send_confirmation_if_due(s, rid, "http://testserver/"))
+
+    thread = threading.Thread(target=send_email)
+    thread.start()
+    assert provider_started.wait(timeout=30)  # the Resend call is now in flight
+
+    # a second valid reservation for the SAME evening, from an independent
+    # session, must complete while the provider is still paused (lock timeout
+    # guards against the old row-lock behaviour failing this test)
+    slot = first_slot_utc(db_session, evening, party_size=2)
+    with Session(bind=db_engine) as s:
+        s.execute(text("SET LOCAL lock_timeout = '5s'"))
+        second = create_reservation(
+            s,
+            name="Other Customer",
+            email="other@example.com",
+            phone="+45 55 66 77 88",
+            party_size=2,
+            starts_at=slot,
+        )
+    assert second.id != rid
+
+    release_provider.set()
+    thread.join(timeout=30)
+    assert outcomes == [True]
+    assert len(sent) == 1
+    assert db_session.scalar(
+        select(Reservation.email_sent_at).where(Reservation.id == rid)
+    ) is not None

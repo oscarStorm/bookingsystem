@@ -28,7 +28,10 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from typing import cast
+
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
@@ -38,6 +41,19 @@ from app.repositories.restaurant_repository import get_restaurant_by_id
 logger = logging.getLogger(__name__)
 
 RESEND_API_URL = "https://api.resend.com/emails"
+
+# Advisory-lock namespace for confirmation-email sender coordination.
+# Single 64-bit key = (EMAIL_LOCK_NAMESPACE << 32) | reservation_id, taken with
+# pg_try_advisory_xact_lock (transaction-scoped, auto-released at commit).
+# Namespace 0x45D1 = "confirmation email" — documented here so no other feature
+# reuses it.
+EMAIL_LOCK_NAMESPACE = 0x45D1
+
+
+def email_lock_key(reservation_id: int) -> int:
+    """The 64-bit advisory-lock key coordinating email senders for one
+    reservation (namespace in the high 32 bits)."""
+    return (EMAIL_LOCK_NAMESPACE << 32) | (reservation_id & 0xFFFFFFFF)
 
 
 def idempotency_key(reservation_id: int) -> str:
@@ -103,16 +119,21 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
     an email now; False when skipped (no manage token, not active, already sent,
     no API key) or when sending failed. Never raises for email/provider issues
     and never invalidates the reservation."""
-    row = db.scalar(
-        select(Reservation)
-        .where(Reservation.id == reservation_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    # Sender coordination: a per-reservation TRANSACTION-scoped advisory lock,
+    # NOT a row lock. The booking path locks all of the evening's reservation
+    # rows FOR UPDATE, so holding a row lock across the Resend HTTP call would
+    # block concurrent reservations for the same evening. The advisory lock is
+    # auto-released at commit/rollback and never taken by the booking path.
+    acquired = db.scalar(select(func.pg_try_advisory_xact_lock(email_lock_key(reservation_id))))
+    if not acquired:
+        db.rollback()
+        return False  # another sender is already handling this reservation
+    row = db.scalar(select(Reservation).where(Reservation.id == reservation_id))
     if row is None:
+        db.rollback()
         return False
     if row.manage_token is None or row.status != "active" or row.email_sent_at is not None:
-        db.rollback()  # release the lock; nothing to do (staff-created reservations have no token)
+        db.rollback()  # release the advisory lock; nothing to do
         return False
     settings = get_settings()
     if not settings.resend_api_key:
@@ -138,10 +159,10 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         customer_name=customer.name,
         base_url=base_url,
     )
-    # The row lock is held across the provider call on purpose: it is what makes
-    # the send exactly-once locally (concurrent senders serialize, then see
-    # email_sent_at set and no-op). The Idempotency-Key additionally protects
-    # against a lost response followed by a retry (Resend dedupes for 24 h).
+    # The advisory lock is held across the provider call on purpose: it makes the
+    # send exactly-once locally (a concurrent sender fails pg_try and no-ops).
+    # The Idempotency-Key additionally protects against a lost response followed
+    # by a retry (Resend dedupes for 24 h).
     try:
         response = httpx.post(
             RESEND_API_URL,
@@ -161,8 +182,20 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         )
         db.rollback()  # provider failure: reservation stays valid, nothing recorded
         return False
-    row.email_sent_at = datetime.now(timezone.utc)
-    db.commit()
+    # Conditional mark: only ever writes email_sent_at when still NULL, so a
+    # concurrent cancellation/anonymization can never have its state overwritten.
+    marked = cast(
+        CursorResult,
+        db.execute(
+            update(Reservation)
+            .where(Reservation.id == reservation_id, Reservation.email_sent_at.is_(None))
+            .values(email_sent_at=datetime.now(timezone.utc))
+        ),
+    )
+    if marked.rowcount != 1:
+        db.rollback()
+        return False
+    db.commit()  # releases the advisory lock
     return True
 
 
