@@ -3,7 +3,9 @@ paths."""
 
 from datetime import datetime
 
-from sqlalchemy import select
+from datetime import datetime, timezone
+
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models import Reservation, ReservationTableAllocation, RestaurantTable
@@ -115,3 +117,26 @@ def get_reservation_by_id(db: Session, restaurant_id: int, reservation_id: int) 
             Reservation.restaurant_id == restaurant_id,
         )
     )
+
+
+def get_reservation(db: Session, reservation_id: int) -> Reservation | None:
+    """One reservation by id (no restaurant scoping — used by the email path)."""
+    return db.scalar(select(Reservation).where(Reservation.id == reservation_id))
+
+
+def mark_confirmation_email_sent(db: Session, reservation_id: int, sent_at: datetime) -> bool:
+    """Set email_sent_at only when still NULL (conditional update): a concurrent
+    cancellation or anonymization must never have its state overwritten.
+    Returns True when this call performed the mark."""
+    from sqlalchemy.engine import CursorResult
+    from typing import cast
+
+    result = cast(
+        CursorResult,
+        db.execute(
+            update(Reservation)
+            .where(Reservation.id == reservation_id, Reservation.email_sent_at.is_(None))
+            .values(email_sent_at=sent_at)
+        ),
+    )
+    return result.rowcount == 1

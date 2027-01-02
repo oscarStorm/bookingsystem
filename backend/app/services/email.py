@@ -6,9 +6,9 @@ reservation, sent via Resend AFTER the reservation transaction has committed
 - Resend's `Idempotency-Key` header carries a stable per-reservation key
   (`reservation-{id}-confirmation`), so a retry after a lost response is
   deduplicated provider-side within Resend's 24-hour idempotency window.
-- `email_sent_at` records provider acceptance; the row is locked FOR UPDATE
-  and re-checked, so a resend attempt is a no-op and concurrent sends cannot
-  send twice.
+- `email_sent_at` records provider acceptance; senders coordinate via a
+  per-reservation advisory lock and the mark is a conditional UPDATE, so a
+  resend attempt is a no-op and concurrent sends cannot send twice.
 - Email failure never blocks or invalidates the reservation: the provider call is
   wrapped, and on any failure the send transaction is rolled back and False is
   returned. The on-screen confirmation shows the cancellation link regardless.
@@ -28,14 +28,16 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
-from typing import cast
-
-from sqlalchemy import func, select, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.models import Customer, Reservation
+from app.database.session import get_session_factory
+from app.models import Customer
+from app.repositories.reservation_repository import (
+    get_reservation,
+    mark_confirmation_email_sent,
+)
 from app.repositories.restaurant_repository import get_restaurant_by_id
 
 logger = logging.getLogger(__name__)
@@ -120,15 +122,15 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
     no API key) or when sending failed. Never raises for email/provider issues
     and never invalidates the reservation."""
     # Sender coordination: a per-reservation TRANSACTION-scoped advisory lock,
-    # NOT a row lock. The booking path locks all of the evening's reservation
+    # NOT a row lock. The reservation path locks all of the evening's reservation
     # rows FOR UPDATE, so holding a row lock across the Resend HTTP call would
     # block concurrent reservations for the same evening. The advisory lock is
-    # auto-released at commit/rollback and never taken by the booking path.
+    # auto-released at commit/rollback and never taken by the reservation path.
     acquired = db.scalar(select(func.pg_try_advisory_xact_lock(email_lock_key(reservation_id))))
     if not acquired:
         db.rollback()
         return False  # another sender is already handling this reservation
-    row = db.scalar(select(Reservation).where(Reservation.id == reservation_id))
+    row = get_reservation(db, reservation_id)
     if row is None:
         db.rollback()
         return False
@@ -182,17 +184,9 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         )
         db.rollback()  # provider failure: reservation stays valid, nothing recorded
         return False
-    # Conditional mark: only ever writes email_sent_at when still NULL, so a
-    # concurrent cancellation/anonymization can never have its state overwritten.
-    marked = cast(
-        CursorResult,
-        db.execute(
-            update(Reservation)
-            .where(Reservation.id == reservation_id, Reservation.email_sent_at.is_(None))
-            .values(email_sent_at=datetime.now(timezone.utc))
-        ),
-    )
-    if marked.rowcount != 1:
+    # Conditional mark (repository): only writes email_sent_at when still NULL,
+    # so a concurrent cancellation/anonymization can never be overwritten.
+    if not mark_confirmation_email_sent(db, reservation_id, datetime.now(timezone.utc)):
         db.rollback()
         return False
     db.commit()  # releases the advisory lock
@@ -229,8 +223,6 @@ def send_confirmation_task(reservation_id: int, base_url: str) -> None:
     reservation is already committed, so a slow/unavailable provider never delays
     the customer-facing confirmation. Any failure is logged and swallowed (ADR-0008).
     """
-    from app.database.session import get_session_factory
-
     db = get_session_factory()()
     try:
         send_confirmation_if_due(db, reservation_id, base_url)

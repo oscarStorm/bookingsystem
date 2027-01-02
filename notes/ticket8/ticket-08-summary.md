@@ -5,9 +5,9 @@
 After `POST /api/reservations` commits, the API calls
 `services/email.py::send_confirmation_if_due`, which:
 
-- locks the reservation row `FOR UPDATE` (with `populate_existing=True`) and
-  re-checks `email_sent_at` — a **resend attempt is a no-op**, and concurrent
-  sends serialize so the email goes out **exactly once** (4-thread test);
+- coordinates senders with a per-reservation advisory lock and re-checks
+  `email_sent_at` — a **resend attempt is a no-op**, and concurrent sends
+  cannot send twice (4-thread test);
 - sends via the Resend API (`POST https://api.resend.com/emails`, bearer
   `RESEND_API_KEY` from env only — never in git; `.env.example` ships it empty,
   and without it sending is **disabled** in dev);

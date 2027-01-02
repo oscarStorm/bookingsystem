@@ -69,7 +69,7 @@ def sent_emails(monkeypatch):
     return calls
 
 
-def booking_payload(db, evening, **overrides):
+def reservation_payload(db, evening, **overrides):
     slot = first_slot_utc(db, evening, party_size=2)
     payload = {
         "name": "Jane Doe",
@@ -83,9 +83,9 @@ def booking_payload(db, evening, **overrides):
     return payload
 
 
-def test_online_booking_sends_one_email_and_sets_email_sent_at(client, seeded, sent_emails):
+def test_online_reservation_sends_one_email_and_sets_email_sent_at(client, seeded, sent_emails):
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     body = response.json()
     # on-screen confirmation always shows the cancellation link
@@ -115,7 +115,7 @@ def test_online_booking_sends_one_email_and_sets_email_sent_at(client, seeded, s
 
 def test_resend_attempt_is_a_noop(client, seeded, sent_emails):
     evening = next_weekday(1)
-    body = client.post("/api/reservations", json=booking_payload(seeded, evening)).json()
+    body = client.post("/api/reservations", json=reservation_payload(seeded, evening)).json()
     assert len(sent_emails) == 1
     # a resend attempt is a no-op: no second email, email_sent_at unchanged
     assert send_confirmation_if_due(seeded, body["id"], "http://testserver/") is False
@@ -159,7 +159,7 @@ def client_post_reservation(db, evening):
     return {"id": result.id, "manage_token": result.manage_token}
 
 
-def test_email_failure_never_blocks_booking(client, seeded, monkeypatch):
+def test_email_failure_never_blocks_reservation(client, seeded, monkeypatch):
     def failing_post(url, headers=None, json=None, timeout=None):
         raise email_mod.httpx.HTTPError("provider down")
 
@@ -175,8 +175,8 @@ def test_email_failure_never_blocks_booking(client, seeded, monkeypatch):
         ),
     )
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
-    assert response.status_code == 201  # booking succeeds
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
+    assert response.status_code == 201  # reservation succeeds
     body = response.json()
     assert body["cancellation_link"]  # link still shown on screen
     # nothing recorded as sent
@@ -188,7 +188,7 @@ def test_email_failure_never_blocks_booking(client, seeded, monkeypatch):
 def test_no_api_key_means_no_email_but_booking_works(client, seeded):
     # default test settings have resend_api_key=None
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     body = response.json()
     assert body["cancellation_link"]
@@ -199,7 +199,7 @@ def test_no_api_key_means_no_email_but_booking_works(client, seeded):
 
 def test_email_html_escapes_customer_name(client, seeded, sent_emails):
     evening = next_weekday(1)
-    payload = booking_payload(seeded, evening, name="<script>alert(1)</script>")
+    payload = reservation_payload(seeded, evening, name="<script>alert(1)</script>")
     response = client.post("/api/reservations", json=payload)
     assert response.status_code == 201
     assert len(sent_emails) == 1
@@ -272,9 +272,6 @@ def _patch_email_settings(monkeypatch, provider, environment="test", public_base
         public_base_url=public_base_url,
     )
     monkeypatch.setattr(email_mod, "get_settings", lambda: settings)
-    import app.api.reservations as reservations_mod
-
-    monkeypatch.setattr(reservations_mod, "get_settings", lambda: settings)
     return settings
 
 
@@ -304,7 +301,7 @@ def test_production_requires_trusted_https_public_base_url(client, seeded, monke
     # production WITHOUT PUBLIC_BASE_URL: booking succeeds, but no email is sent
     _patch_email_settings(monkeypatch, provider, environment="production", public_base_url=None)
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     assert response.json()["cancellation_link"]
     assert provider.requests == []
@@ -318,7 +315,7 @@ def test_production_uses_configured_https_public_base_url(client, seeded, monkey
         monkeypatch, provider, environment="production", public_base_url="https://demo.example.com"
     )
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     rid = response.json()["id"]
     token = response.json()["manage_token"]
@@ -337,7 +334,7 @@ def test_production_rejects_non_https_public_base_url(client, seeded, monkeypatc
         monkeypatch, provider, environment="production", public_base_url="http://demo.example.com"
     )
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     assert response.json()["cancellation_link"]
     assert provider.requests == []
@@ -345,7 +342,7 @@ def test_production_rejects_non_https_public_base_url(client, seeded, monkeypatc
     assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is None
 
 
-def test_background_task_failure_does_not_affect_booking_response(client, seeded, monkeypatch):
+def test_background_task_failure_does_not_affect_reservation_response(client, seeded, monkeypatch):
     # the email runs in a background task with its own session; even if it blows
     # up, the customer-facing 201 + cancellation link are unaffected
     def boom(db, reservation_id, base_url):
@@ -354,12 +351,12 @@ def test_background_task_failure_does_not_affect_booking_response(client, seeded
     # the background task catches everything from the send step
     monkeypatch.setattr(email_mod, "send_confirmation_if_due", boom)
     evening = next_weekday(1)
-    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    response = client.post("/api/reservations", json=reservation_payload(seeded, evening))
     assert response.status_code == 201
     assert response.json()["cancellation_link"]
 
 
-def test_background_email_does_not_block_concurrent_booking(db_session, db_engine, seeded, monkeypatch):
+def test_background_email_does_not_block_concurrent_reservation(db_session, db_engine, seeded, monkeypatch):
     """Regression: the confirmation email must not hold a reservation ROW lock
     across the Resend HTTP call — the booking path locks all of the evening's
     reservation rows FOR UPDATE, so a row lock would block other customers'

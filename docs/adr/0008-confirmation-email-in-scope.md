@@ -23,7 +23,7 @@ included in emails.
   provider acceptance and the local commit, can still produce a duplicate;
   delivery itself is not guaranteed.
 - **Non-blocking:** the send runs as a FastAPI `BackgroundTask` with an
-  independent database session, started only after the booking commit, so a
+  independent database session, started only after the reservation commit, so a
   slow or unavailable provider never delays the customer-facing confirmation.
   Limitation: the task is in-process — a crash/restart before it runs means the
   email is never sent (no persistent outbox in the MVP).
@@ -31,9 +31,9 @@ included in emails.
   transaction-scoped advisory lock (`pg_try_advisory_xact_lock`) with the
   documented namespace `0x45D1` (key = namespace << 32 | reservation_id) —
   NOT a reservation row lock. A row lock held across the Resend HTTP call
-  would block the booking path, which locks all of the evening's reservation
-  rows FOR UPDATE. The advisory lock is auto-released at commit/rollback and is
-  never taken by booking/cancel/move. `email_sent_at` is written with a
+  would block the reservation path, which locks all of the evening's
+  reservation rows FOR UPDATE. The advisory lock is auto-released at
+  commit/rollback and is never taken by reservation create/cancel/move. `email_sent_at` is written with a
   conditional UPDATE (`WHERE email_sent_at IS NULL`), so concurrent
   cancellation or the future anonymization job can never have their state
   overwritten. Remaining limitation: advisory locks are per-database and

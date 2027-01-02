@@ -9,7 +9,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.config.settings import get_settings
 from app.database.session import get_db
 from app.services.email import resolve_email_base_url, send_confirmation_task
 from app.schemas.reservation import (
