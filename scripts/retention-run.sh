@@ -29,6 +29,9 @@ case "$POSTGRES_DB" in
     exit 1
     ;;
 esac
+# DATABASE_URL (used by the app) and POSTGRES_DB must name the same database —
+# checked before Docker is started or anything is contacted.
+require_database_url_db_consistency
 
 require_docker
 if ! docker_db_running; then

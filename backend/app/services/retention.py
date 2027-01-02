@@ -42,7 +42,10 @@ def run_retention(
 ) -> RetentionReport:
     """Anonymize every due reservation and delete expired table notes, committing
     once at the end so a failure rolls the whole run back (single transaction).
-    `now` is injectable for deterministic tests."""
+    `now` is injectable for deterministic tests. `retention_days` must be
+    positive — anything else is rejected before any database work."""
+    if retention_days <= 0:
+        raise ValueError(f"retention_days must be a positive number of days, got {retention_days}")
     if now is None:
         now = datetime.now(timezone.utc)
     elif now.tzinfo is None:

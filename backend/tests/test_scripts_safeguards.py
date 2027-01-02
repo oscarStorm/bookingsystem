@@ -23,6 +23,7 @@ COMMON = ROOT / "scripts" / "db-common.sh"
 SEED = ROOT / "scripts" / "db-seed.sh"
 DB_START = ROOT / "scripts" / "db-start.sh"
 DB_RESTORE = ROOT / "scripts" / "db-restore.sh"
+RETENTION = ROOT / "scripts" / "retention-run.sh"
 
 HERMETIC_ENV_FILE = "/nonexistent-bookingsystem-test.env"
 
@@ -122,6 +123,38 @@ def test_seed_rejects_database_url_postgres_db_mismatch() -> None:
     assert result.returncode == 1
     assert "POSTGRES_DB" in result.stderr
     assert "consistent" in result.stderr
+
+
+def test_retention_rejects_database_url_postgres_db_mismatch_before_docker() -> None:
+    # Same host and port, conflicting database names: the job must refuse
+    # before Docker is started or any database is contacted.
+    result = run_bash(
+        str(RETENTION),
+        {**BASE_ENV, "DATABASE_URL": "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/otherdb"},
+    )
+    assert result.returncode == 1
+    assert "POSTGRES_DB" in result.stderr
+    assert "consistent" in result.stderr
+    assert "docker" not in result.stderr.lower()  # rejected before docker is invoked
+
+
+def test_database_url_db_consistency_helper_matching_and_mismatching() -> None:
+    # Hermetic check of the shared helper itself (no docker, no database):
+    # matching names pass, a mismatch on the same host/port is rejected.
+    matching = source_and(
+        'DATABASE_URL="postgresql+psycopg://u:p@127.0.0.1:5432/bookingsystem" '
+        'POSTGRES_DB=bookingsystem require_database_url_db_consistency && echo consistent-ok'
+    )
+    assert matching.returncode == 0
+    assert "consistent-ok" in matching.stdout
+
+    mismatching = source_and(
+        'DATABASE_URL="postgresql+psycopg://u:p@127.0.0.1:5432/otherdb" '
+        "POSTGRES_DB=bookingsystem require_database_url_db_consistency"
+    )
+    assert mismatching.returncode == 1
+    assert "POSTGRES_DB" in mismatching.stderr
+    assert "consistent" in mismatching.stderr
 
 
 # --- archive verification -----------------------------------------------------

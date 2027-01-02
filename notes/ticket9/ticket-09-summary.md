@@ -34,15 +34,26 @@ cd backend && python -m scripts.retention    # uses the server's DATABASE_URL
 ```
 
 `scripts/retention-run.sh` refuses `ENVIRONMENT=production` and any
-`POSTGRES_HOST` other than exactly `127.0.0.1`, and always targets the Compose
-container's published port — same safeguard style as `db-seed.sh`.
+`POSTGRES_HOST` other than exactly `127.0.0.1`, refuses maintenance databases
+(`postgres`/`template*`), and — via the shared `require_database_url_db_consistency`
+helper in `db-common.sh` (also used by `db-seed.sh`) — rejects a `DATABASE_URL`
+whose database name differs from `POSTGRES_DB` before Docker is started or any
+database is contacted. It always targets the Compose container's published port —
+same safeguard style as `db-seed.sh`.
+
+`run_retention()` rejects `retention_days <= 0` with `ValueError` before any
+database work (tested for 0 and negative values; reservations stay untouched).
 
 ## Testing
 
-`backend/tests/test_retention.py` (11 tests): 91-days-past-cancellation and
+`backend/tests/test_retention.py` (14 tests): 91-days-past-cancellation and
 91-days-past-start anonymization, the exact 90-day boundary (due) vs 89 days
-(untouched), configurable retention window, recent/future reservations
-untouched, expired vs unexpired vs permanent table notes, idempotent second
-run, full rollback on mid-run failure, manage token no longer resolves after
-anonymization, staff (phone) reservations anonymized too, and the standalone
-`python -m scripts.retention` entry point.
+(untouched), configurable retention window, non-positive `retention_days`
+rejected before any DB work (0/-1/-90, rows untouched), recent/future
+reservations untouched, expired vs unexpired vs permanent table notes,
+idempotent second run, full rollback on mid-run failure, manage token no longer
+resolves after anonymization, staff (phone) reservations anonymized too, and the
+standalone `python -m scripts.retention` entry point. Script-safeguard
+regression tests in `tests/test_scripts_safeguards.py` cover the
+DATABASE_URL/POSTGRES_DB mismatch rejection (before Docker) for
+`retention-run.sh` and the shared helper.

@@ -78,6 +78,26 @@ require_loopback_config() {
   fi
 }
 
+# DATABASE_URL (used by the app) and POSTGRES_DB (used by the scripts) must name
+# the same database — after a cutover they must point at the same database.
+# Aborts on mismatch, before anything is contacted. No-op when DATABASE_URL is
+# unset (the scripts then derive it from POSTGRES_* themselves).
+require_database_url_db_consistency() {
+  if [ -z "${DATABASE_URL:-}" ]; then
+    return 0
+  fi
+  local url_db
+  url_db="$(python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1].replace("postgresql+psycopg://", "postgres://"))
+print((u.path or "/").lstrip("/"))' "$DATABASE_URL")"
+  if [ "$url_db" != "$POSTGRES_DB" ]; then
+    echo "error: DATABASE_URL points at database '$url_db' but POSTGRES_DB='$POSTGRES_DB'." >&2
+    echo "       Keep them consistent (see .env.example) — refusing." >&2
+    exit 1
+  fi
+}
+
 # Stricter guard for mutation scripts (db-start migrations, db-seed): the host
 # must be exactly the address the Compose db publishes on (127.0.0.1), so an
 # alternative loopback address (127.0.0.2, localhost->::1, ...) can never

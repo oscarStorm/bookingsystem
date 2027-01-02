@@ -136,6 +136,25 @@ def test_retention_days_is_configurable(seeded):
     assert _get(db, reservation.id).anonymized_at == NOW
 
 
+@pytest.mark.parametrize("bad_days", [0, -1, -90])
+def test_non_positive_retention_days_rejected_before_any_db_work(seeded, bad_days):
+    """retention_days <= 0 is invalid input and must raise before touching the
+    database — even a due reservation and a future one stay untouched."""
+    db = seeded
+    due = _make(db, age_days=91, status="cancelled")
+    future = _make(db, age_days=-5, status="active")
+
+    with pytest.raises(ValueError, match="retention_days"):
+        run_retention(db, now=NOW, retention_days=bad_days)
+    db.rollback()
+
+    for reservation_id in (due.id, future.id):
+        row = _get(db, reservation_id)
+        assert row.anonymized_at is None
+        assert row.customer_id is not None
+        assert row.manage_token is not None
+
+
 def test_run_twice_is_idempotent(seeded):
     db = seeded
     _make(db, age_days=91, status="cancelled")

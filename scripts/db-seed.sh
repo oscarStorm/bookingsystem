@@ -45,17 +45,7 @@ if [ -z "${SEED_ADMIN_PASSWORD:-}" ]; then
 fi
 # DATABASE_URL (used by the app) and POSTGRES_DB (used by the seed) must agree —
 # after a cutover they must point at the same database.
-if [ -n "${DATABASE_URL:-}" ]; then
-  url_db="$(python3 -c '
-import sys, urllib.parse
-u = urllib.parse.urlparse(sys.argv[1].replace("postgresql+psycopg://", "postgres://"))
-print((u.path or "/").lstrip("/"))' "$DATABASE_URL")"
-  if [ "$url_db" != "$POSTGRES_DB" ]; then
-    echo "error: DATABASE_URL points at database '$url_db' but POSTGRES_DB='$POSTGRES_DB'." >&2
-    echo "       Keep them consistent (see .env.example) — refusing to seed." >&2
-    exit 1
-  fi
-fi
+require_database_url_db_consistency
 
 # --- from here on we may talk to the local database -------------------------
 require_docker
