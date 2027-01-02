@@ -60,12 +60,16 @@ M 390×844, S 320×620.
   no rows created), `test_venue_api.py`, `test_spa_serving.py`.
 - Frontend: 34 vitest checks (phone rules, i18n DA/EN parity + exact error
   strings, date/timezone formatting, hours grouping).
-- E2E in headless Chromium against the real stack at 1440×900, 390×844 and
-  320×620: poster → choose → slot → review → details (invalid phone error,
-  blur grouping, EN/DA toggle preserving the draft) → confirmed with
-  cancellation link → cancel via link → already-cancelled; plus closed-day
-  notice, 7+ contact message, 409 taken-slot recovery with alternatives and
-  preserved draft, invalid link. Screenshots in the PR description.
+- E2E in headless Chromium against the real stack (FastAPI serving
+  `frontend/dist` + seeded Docker PostgreSQL): **40/40 checks passed** at all
+  three Figma sizes — 1440×900, 390×844, 320×620. Full flow per size: poster →
+  choose (live slots, party size) → review dialog → details (invalid Danish
+  phone field error, blur grouping, EN/DA toggle preserving number+country) →
+  confirmed with `/cancel/{token}` link; then closed Monday disabled in the
+  calendar, 7+ contact message, a forced 409 (all 7 tables locked at the slot)
+  showing the taken notice + alternative slots with the draft preserved, booking
+  succeeding on an alternative, and the cancel page (ask → cancelled →
+  already-cancelled on reopen, invalid link). Screenshots captured per size.
 
 ## Known limitations (documented, not hidden)
 

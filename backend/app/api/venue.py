@@ -15,7 +15,8 @@ router = APIRouter(prefix="/api", tags=["venue"])
 @router.get("/venue", response_model=VenueResponse)
 def read_venue(db: Session = Depends(get_db)) -> VenueResponse:
     """Live venue configuration for the customer SPA. 404 when the restaurant
-    or its booking rules are not configured."""
+    or its booking rules are not configured. The service returns plain
+    NamedTuples; only this API layer touches the response DTOs."""
     venue = get_venue(db)
     if venue is None:
         raise HTTPException(status_code=404, detail="Restaurant is not configured")

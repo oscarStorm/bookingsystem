@@ -19,14 +19,6 @@ def client(db_session):
     app.dependency_overrides.clear()
 
 
-@pytest.fixture()
-def seeded(db_session):
-    from scripts.seed import seed
-
-    seed(db_session, admin_password="test-admin-password")
-    return db_session
-
-
 def test_venue_returns_live_restaurant_configuration(client, seeded):
     response = client.get("/api/venue")
     assert response.status_code == 200

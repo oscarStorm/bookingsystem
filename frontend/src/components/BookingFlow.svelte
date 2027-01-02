@@ -4,9 +4,9 @@
   // GET /api/availability, booking via POST /api/reservations. The draft
   // (contact details + country selection) is preserved across language
   // switches, slot changes and 409 recovery.
-  import { apiGet, apiPost } from '../lib/api.js'
+  import { apiPost } from '../lib/api.js'
   import { flow } from '../lib/flow.js'
-  import { formatDay, formatTime, todayKey, weekdayOf } from '../lib/format.js'
+  import { formatDay, formatTime, weekdayOf } from '../lib/format.js'
   import { lang, strings } from '../lib/i18n.js'
   import { normalizePhone } from '../lib/phone.js'
   import { internalLink, navigate } from '../lib/router.js'
@@ -22,8 +22,6 @@
   let calendar
   let review
   let articleEl
-  let requestSeq = 0
-  let firstInvalidEl = null
 
   let locale = $derived($lang === 'da' ? 'da-DK' : 'en-GB')
   let closedDays = $derived(
@@ -36,33 +34,6 @@
     [...Array(venue.max_online_party_size).keys()].map((i) => i + 1).concat([venue.max_online_party_size + 1]),
   )
   let durationHours = $derived(venue.reservation_duration_minutes / 60)
-
-  function loadSlots() {
-    const dateKey = $flow.dateKey
-    const party = $flow.party
-    if (isClosed || tooLarge) {
-      flow.update((s) => { s.slots = []; s.slotsStatus = 'ready'; s.slot = null })
-      return
-    }
-    const seq = ++requestSeq
-    flow.update((s) => { s.slotsStatus = 'loading'; s.slot = null })
-    apiGet(`/api/availability?date=${dateKey}&party_size=${party}`).then((res) => {
-      if (seq !== requestSeq) return // a newer request superseded this one
-      flow.update((s) => {
-        if (res.offline) { s.slotsStatus = 'offline'; return }
-        s.slots = res.ok ? res.body.slots : []
-        s.slotsStatus = 'ready'
-      })
-    })
-  }
-
-  // Load slots whenever date or party changes; stale responses are ignored.
-  $effect(() => {
-    $flow.dateKey
-    $flow.party
-    if ($flow.screen === 'poster') return
-    loadSlots()
-  })
 
   // Move focus into the screen when it changes (accessibility).
   $effect(() => {
@@ -116,19 +87,12 @@
       return
     }
     if (res.status === 409) {
-      // slot taken: show alternative slots, keep the draft, back to the grid
+      // slot taken: keep the draft, show the taken notice, swap the grid to
+      // the server's alternative slots (or refetch when there are none — an
+      // empty refetched list means fully booked, shown by the grid itself)
       const alternatives = res.body?.alternative_slots ?? []
-      flow.update((s) => {
-        s.screen = 'choose'
-        s.slot = null
-        s.notice = { kind: 'taken', time: formatTime($flow.slot, venue.timezone) }
-        if (alternatives.length) {
-          s.slots = alternatives
-          s.slotsStatus = 'ready'
-        } else {
-          s.slotsStatus = 'ready' // empty replacement list = fully booked
-        }
-      })
+      flow.applyConflict(formatTime($flow.slot, venue.timezone), alternatives)
+      if (alternatives.length === 0) flow.load(venue) // refetch: empty list after refetch = fully booked
       return
     }
     if (res.status === 400) {
@@ -151,6 +115,8 @@
   function backToPoster() {
     flow.reset()
     navigate('/')
+    // Close returns to 01 Poster and restores focus to the Book bord button
+    requestAnimationFrame(() => document.querySelector('.btn-book')?.focus({ preventScroll: true }))
   }
 </script>
 
@@ -170,7 +136,7 @@
   {#if $flow.screen === 'choose'}
     <div class="field">
       <label for="guests">{$strings.guests}</label>
-      <select id="guests" bind:value={$flow.party} onchange={() => flow.update((s) => { s.slot = null; s.notice = null })}>
+      <select id="guests" bind:value={$flow.party} onchange={() => { flow.update((s) => { s.slot = null; s.notice = null }); flow.load(venue) }}>
         {#each partyOptions as n}
           <option value={n}>{n > venue.max_online_party_size ? $strings.moreThanMax(venue.max_online_party_size) : $strings.guest(n)}</option>
         {/each}
@@ -202,7 +168,7 @@
       {:else if $flow.slotsStatus === 'offline'}
         <div class="notice" role="alert">
           {$strings.offline}
-          <br /><button type="button" class="btn btn-secondary" onclick={loadSlots}>{$strings.retry}</button>
+          <br /><button type="button" class="btn btn-secondary" onclick={() => flow.load(venue)}>{$strings.retry}</button>
         </div>
       {:else}
         {#if $flow.notice?.kind === 'taken'}
@@ -276,7 +242,7 @@
   {/if}
 </article>
 
-<CalendarDialog bind:this={calendar} {venue} bind:selected={$flow.dateKey} onPick={() => {}} />
+<CalendarDialog bind:this={calendar} {venue} bind:selected={$flow.dateKey} onPick={() => { flow.update((s) => { s.slot = null; s.notice = null }); flow.load(venue) }} />
 <ReviewDialog
   bind:this={review}
   {venue}
@@ -357,7 +323,6 @@
   .confirmed-heading { font-size: 32px; line-height: 37px; letter-spacing: -4%; }
   .cancel-link { width: 100%; }
   .link-text { font-size: 14px; word-break: break-all; }
-  .link-text a { min-height: 0; }
   @media (min-width: 900px) {
     .card { width: 430px; }
     .site-header { display: flex; flex-direction: column; align-items: center; }

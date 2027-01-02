@@ -30,14 +30,6 @@ def client(db_session):
     app.dependency_overrides.clear()
 
 
-@pytest.fixture()
-def seeded(db_session):
-    from scripts.seed import seed
-
-    seed(db_session, admin_password="test-admin-password")
-    return db_session
-
-
 def _payload(seeded, evening, phone):
     return {
         "name": "Jane Doe",
@@ -84,7 +76,7 @@ def test_wrong_digit_count_rejected(client, seeded, raw):
     evening = next_weekday(1)
     response = client.post("/api/reservations", json=_payload(seeded, evening, raw))
     _assert_phone_field_error(response)
-    assert seeded.scalar(select(func.count(Reservation.id))) == 0  # no booking created
+    assert seeded.scalar(select(func.count(Reservation.id))) == 0  # no reservation created
 
 
 @pytest.mark.parametrize("raw", ["12a34567", "12 34 abc 78", "++4512345678", "45+12345678", ""])

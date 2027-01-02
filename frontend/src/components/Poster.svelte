@@ -19,7 +19,7 @@
   <div class="lang-slot"><LangButton /></div>
 
   <div class="book-col">
-    <button type="button" class="btn btn-primary btn-book" onclick={() => flow.start(venue)}>
+    <button type="button" class="btn btn-primary btn-book" onclick={() => { flow.start(venue); flow.load(venue) }}>
       {$strings.book}
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={arrow} /></svg>
     </button>
@@ -121,7 +121,8 @@
   /* S 320: compact identity, tighter stack, keep the action visible */
   @media (max-width: 359px) {
     .hero { margin-top: 81px; }
-    .identity { font-size: 83px; line-height: 105px; }
+    /* 83/105 per the design, clamped so a long restaurant name still fits 320px */
+    .identity { font-size: min(83px, 17.5vw); line-height: 105px; overflow-wrap: anywhere; }
     .contacts { padding-bottom: 43px; }
   }
 

@@ -85,7 +85,9 @@
       {/if}
     {/each}
   </div>
-  <button type="button" class="btn btn-secondary" onclick={() => dialog.close()}>{$strings.close}</button>
+  <button type="button" class="close" aria-label={$strings.close} onclick={() => dialog.close()}>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5l14 14M19 5 5 19" /></svg>
+  </button>
 </dialog>
 
 <style>
@@ -115,6 +117,13 @@
     box-shadow: 0 0 0 2px var(--white), 0 0 0 4px var(--ink);
   }
   .days button:disabled { opacity: 0.42; cursor: default; }
+  .close {
+    width: 48px; height: 48px; border-radius: 50%;
+    border: 1.5px solid var(--ink); background: var(--white);
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-top: 10px;
+  }
+  .close svg { width: 25px; height: 25px; }
   @media (max-width: 359px) {
     dialog { width: min(320px, calc(100vw - 32px)); }
     .weekdays, .days { grid-template-columns: repeat(7, minmax(0, 1fr)); width: 100%; }

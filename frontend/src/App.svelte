@@ -1,6 +1,7 @@
 <script>
   // App shell: loads the live venue config once, then routes between the
   // poster/booking flow (same document) and the /cancel/{token} page.
+  import { get } from 'svelte/store'
   import { onMount } from 'svelte'
 
   import BookingFlow from './components/BookingFlow.svelte'
@@ -11,7 +12,11 @@
   import { loadVenue, venue } from './lib/venue.js'
   import { strings } from './lib/i18n.js'
 
-  onMount(loadVenue)
+  onMount(async () => {
+    await loadVenue()
+    const v = get(venue)
+    if (v.data?.name) document.title = v.data.name
+  })
 </script>
 
 {#if $venue.status === 'loading'}

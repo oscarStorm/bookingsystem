@@ -9,13 +9,30 @@ from typing import NamedTuple
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.models import OpeningHours
 from app.repositories.restaurant_repository import (
     get_booking_rules,
     get_opening_hours_for_restaurant,
     get_restaurant,
 )
-from app.schemas.venue import VenueContact
+
+
+class OpeningHoursDay(NamedTuple):
+    """One weekday's hours in restaurant-local time (plain data — the API layer
+    maps this onto its response DTO). Weekdays without an entry are closed."""
+
+    day_of_week: int  # 0 = Monday … 6 = Sunday (Python date.weekday())
+    open_time: str
+    kitchen_close_time: str
+    close_time: str
+
+
+class VenueContact(NamedTuple):
+    """Restaurant contact details shown to customers (env config; fields may
+    be None, the SPA hides them)."""
+
+    address: str | None
+    phone: str | None
+    email: str | None
 
 
 class Venue(NamedTuple):
@@ -26,7 +43,7 @@ class Venue(NamedTuple):
     booking_horizon_days: int
     max_online_party_size: int
     reservation_duration_minutes: int
-    opening_hours: list[OpeningHours]
+    opening_hours: list[OpeningHoursDay]
     contact: VenueContact
 
 
@@ -46,7 +63,15 @@ def get_venue(db: Session) -> Venue | None:
         booking_horizon_days=restaurant.booking_horizon_days,
         max_online_party_size=rules.max_online_party_size,
         reservation_duration_minutes=rules.reservation_duration_minutes,
-        opening_hours=get_opening_hours_for_restaurant(db, restaurant.id),
+        opening_hours=[
+            OpeningHoursDay(
+                day_of_week=hours.day_of_week,
+                open_time=hours.open_time.isoformat(),
+                kitchen_close_time=hours.kitchen_close_time.isoformat(),
+                close_time=hours.close_time.isoformat(),
+            )
+            for hours in get_opening_hours_for_restaurant(db, restaurant.id)
+        ],
         contact=VenueContact(
             address=settings.venue_address,
             phone=settings.venue_phone,
