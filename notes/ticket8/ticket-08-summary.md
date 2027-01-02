@@ -16,7 +16,7 @@ After `POST /api/reservations` commits, the API calls
   stays valid, the 201 is unchanged, and the on-screen confirmation still shows
   the cancellation link** (tested);
 - the email (text + HTML, HTML-escaped) contains restaurant name, local
-  date/time, party size, table numbers, and the absolute manage-token
+  date/time, party size, and the absolute manage-token
   cancellation link (`PUBLIC_BASE_URL` or the request base URL) — **never the
   customer note** (test asserts the allergy note is absent from both bodies).
 
@@ -29,7 +29,7 @@ Staff-created reservations have no manage token and get no email (tested).
 
 ## Testing
 
-- 7 new HTTP seam tests (`test_confirmation_email.py`): one email + `email_sent_at`
+- 11 new HTTP seam tests (`test_confirmation_email.py`): one email + `email_sent_at`
   set + link on screen; resend no-op; concurrent send exactly once;
   provider failure → 201 + link + `email_sent_at` NULL; no API key → no email but
   201; HTML escaping; staff bookings get no email.

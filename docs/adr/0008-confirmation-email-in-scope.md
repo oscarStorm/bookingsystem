@@ -26,7 +26,10 @@ included in emails.
   independent database session, started only after the booking commit, so a
   slow or unavailable provider never delays the customer-facing confirmation.
   Limitation: the task is in-process — a crash/restart before it runs means the
-  email is never sent (no persistent outbox in the MVP).
+  email is never sent (no persistent outbox in the MVP). Locking note: the
+  reservation row is held FOR UPDATE across the provider call (up to its 10 s
+  timeout) to keep the send exactly-once locally; this can briefly block
+  operations on that one reservation (cancel/move/lock), never the booking path.
 - **Trusted links:** in production, cancellation links in emails are built only
   from a configured HTTPS `PUBLIC_BASE_URL`, never from the incoming request
   host; if it is missing, the email is skipped (logged) and the reservation stays

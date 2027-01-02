@@ -10,8 +10,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.database.session import get_db, get_session_factory
-from app.services.email import send_confirmation_if_due
+from app.database.session import get_db
+from app.services.email import resolve_email_base_url, send_confirmation_task
 from app.schemas.reservation import (
     AllocatedTable,
     ConflictResponse,
@@ -35,37 +35,6 @@ router = APIRouter(prefix="/api", tags=["reservations"])
 logger = logging.getLogger(__name__)
 
 
-def _send_confirmation_task(reservation_id: int, base_url: str) -> None:
-    """Background task: send the confirmation email with an INDEPENDENT database
-    session, after the response has been sent. The booking is already committed,
-    so a slow/unavailable provider never delays the customer-facing confirmation.
-    Any failure is logged and swallowed (ADR-0008)."""
-    db = get_session_factory()()
-    try:
-        send_confirmation_if_due(db, reservation_id, base_url)
-    except Exception:
-        logger.exception("Confirmation email task failed for reservation %s", reservation_id)
-    finally:
-        db.close()
-
-
-def _email_base_url(request: Request) -> str | None:
-    """The base URL for cancellation links in emails. In production it MUST be
-    the explicitly configured HTTPS PUBLIC_BASE_URL — never the incoming
-    request host (trusted-link rule, ticket 08 hardening); when missing or not
-    HTTPS, email is skipped (logged) and the booking still succeeds. In
-    development/test, PUBLIC_BASE_URL is optional and the request base URL is
-    used."""
-    settings = get_settings()
-    if settings.public_base_url:
-        return settings.public_base_url
-    if settings.environment == "production":
-        logger.warning(
-            "PUBLIC_BASE_URL is not configured — skipping confirmation email "
-            "(production links require a trusted HTTPS base URL)"
-        )
-        return None
-    return str(request.base_url)
 
 
 def to_response(result: ReservationResult) -> ReservationResponse:
@@ -127,12 +96,12 @@ def post_reservation(
             ).model_dump(mode="json"),
         )
     # Post-commit confirmation email (ADR-0008), decoupled from the response:
-    # runs as a background task with its own DB session, only after the booking
+    # runs as a background task with its own DB session, only after the reservation
     # committed. The service decides whether anything is due; any failure leaves
-    # the booking valid and the link is still returned.
-    base_url = _email_base_url(request)
+    # the reservation valid and the link is still returned.
+    base_url = resolve_email_base_url(str(request.base_url))
     if base_url is not None:
-        background_tasks.add_task(_send_confirmation_task, result.id, base_url)
+        background_tasks.add_task(send_confirmation_task, result.id, base_url)
     return to_response(result)
 
 

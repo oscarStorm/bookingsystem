@@ -1,5 +1,5 @@
 """Confirmation email (ticket 08, ADR-0008): exactly one email per online
-reservation, sent via Resend AFTER the booking transaction has committed
+reservation, sent via Resend AFTER the reservation transaction has committed
 (the API schedules it as a FastAPI BackgroundTask with its own session).
 
 - The API key comes from env vars only (RESEND_API_KEY), never from git.
@@ -9,7 +9,7 @@ reservation, sent via Resend AFTER the booking transaction has committed
 - `email_sent_at` records provider acceptance; the row is locked FOR UPDATE
   and re-checked, so a resend attempt is a no-op and concurrent sends cannot
   send twice.
-- Email failure never blocks or invalidates the booking: the provider call is
+- Email failure never blocks or invalidates the reservation: the provider call is
   wrapped, and on any failure the send transaction is rolled back and False is
   returned. The on-screen confirmation shows the cancellation link regardless.
 - The email contains the reservation details and the manage-token cancellation
@@ -99,7 +99,7 @@ def _email_payload(
 
 def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) -> bool:
     """Send the single confirmation email for an online reservation, after
-    its booking transaction committed. Returns True when the provider accepted
+    its reservation transaction committed. Returns True when the provider accepted
     an email now; False when skipped (no manage token, not active, already sent,
     no API key) or when sending failed. Never raises for email/provider issues
     and never invalidates the reservation."""
@@ -112,7 +112,7 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
     if row is None:
         return False
     if row.manage_token is None or row.status != "active" or row.email_sent_at is not None:
-        db.rollback()  # release the lock; nothing to do (staff bookings have no token)
+        db.rollback()  # release the lock; nothing to do (staff-created reservations have no token)
         return False
     settings = get_settings()
     if not settings.resend_api_key:
@@ -155,12 +155,53 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         response.raise_for_status()
     except Exception:
         logger.exception(
-            "Confirmation email to %s failed; booking %s stays valid",
+            "Confirmation email to %s failed; reservation %s stays valid",
             customer.email,
             reservation_id,
         )
-        db.rollback()  # provider failure: booking stays valid, nothing recorded
+        db.rollback()  # provider failure: reservation stays valid, nothing recorded
         return False
     row.email_sent_at = datetime.now(timezone.utc)
     db.commit()
     return True
+
+
+def resolve_email_base_url(request_base_url: str) -> str | None:
+    """The base URL for cancellation links in emails. PUBLIC_BASE_URL, when
+    configured, always wins. In production it MUST be an HTTPS URL — never the
+    incoming request host; when missing or not HTTPS, the email is skipped
+    (logged) and the reservation stays valid. In development/test, the request
+    base URL is used when PUBLIC_BASE_URL is not set."""
+    settings = get_settings()
+    configured = settings.public_base_url
+    if configured:
+        if settings.environment == "production" and not configured.startswith("https://"):
+            logger.warning(
+                "PUBLIC_BASE_URL must be HTTPS in production — skipping confirmation email"
+            )
+            return None
+        return configured
+    if settings.environment == "production":
+        logger.warning(
+            "PUBLIC_BASE_URL is not configured — skipping confirmation email "
+            "(production links require a trusted HTTPS base URL)"
+        )
+        return None
+    return request_base_url
+
+
+def send_confirmation_task(reservation_id: int, base_url: str) -> None:
+    """Background-task entry point: send the confirmation email with an
+    INDEPENDENT database session, after the response has been sent. The
+    reservation is already committed, so a slow/unavailable provider never delays
+    the customer-facing confirmation. Any failure is logged and swallowed (ADR-0008).
+    """
+    from app.database.session import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        send_confirmation_if_due(db, reservation_id, base_url)
+    except Exception:
+        logger.exception("Confirmation email task failed for reservation %s", reservation_id)
+    finally:
+        db.close()

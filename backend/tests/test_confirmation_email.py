@@ -330,15 +330,29 @@ def test_production_uses_configured_https_public_base_url(client, seeded, monkey
     assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is not None
 
 
+def test_production_rejects_non_https_public_base_url(client, seeded, monkeypatch):
+    provider = FakeResendProvider()
+    # production with a plain-HTTP PUBLIC_BASE_URL: no email, booking still 201
+    _patch_email_settings(
+        monkeypatch, provider, environment="production", public_base_url="http://demo.example.com"
+    )
+    evening = next_weekday(1)
+    response = client.post("/api/reservations", json=booking_payload(seeded, evening))
+    assert response.status_code == 201
+    assert response.json()["cancellation_link"]
+    assert provider.requests == []
+    rid = response.json()["id"]
+    assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is None
+
+
 def test_background_task_failure_does_not_affect_booking_response(client, seeded, monkeypatch):
     # the email runs in a background task with its own session; even if it blows
     # up, the customer-facing 201 + cancellation link are unaffected
-    import app.api.reservations as reservations_mod
-
     def boom(db, reservation_id, base_url):
         raise RuntimeError("email subsystem exploded")
 
-    monkeypatch.setattr(reservations_mod, "send_confirmation_if_due", boom)
+    # the background task catches everything from the send step
+    monkeypatch.setattr(email_mod, "send_confirmation_if_due", boom)
     evening = next_weekday(1)
     response = client.post("/api/reservations", json=booking_payload(seeded, evening))
     assert response.status_code == 201
