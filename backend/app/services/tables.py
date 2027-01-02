@@ -43,10 +43,15 @@ def _to_info(note: TableNote) -> TableNoteInfo:
     )
 
 
-def list_notes(db: Session, staff: StaffSession, table_id: int) -> list[TableNoteInfo]:
-    """All notes on one of the staff member's restaurant's tables."""
+def _require_table(db: Session, staff: StaffSession, table_id: int) -> None:
+    """The table must belong to the staff member's restaurant (else 404)."""
     if get_table(db, staff.restaurant_id, table_id) is None:
         raise TableNotFoundError("No table with this id")
+
+
+def list_notes(db: Session, staff: StaffSession, table_id: int) -> list[TableNoteInfo]:
+    """All notes on one of the staff member's restaurant's tables."""
+    _require_table(db, staff, table_id)
     return [_to_info(note) for note in get_notes_for_table(db, table_id)]
 
 
@@ -61,8 +66,7 @@ def create_note(
     """Create a note on one of the staff member's restaurant's tables.
     The expiry is optional and must be in the future (the DB CHECK requires
     expires_at > created_at)."""
-    if get_table(db, staff.restaurant_id, table_id) is None:
-        raise TableNotFoundError("No table with this id")
+    _require_table(db, staff, table_id)
     if expires_at is not None:
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)

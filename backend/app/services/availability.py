@@ -137,6 +137,11 @@ def load_evening_context(
         )
     else:
         query_until_local = evening_start_local + timedelta(days=1)
+    # Staff-created reservations may start later than the last online slot
+    # (approved overrides), so the usage query must cover the whole
+    # restaurant-local evening — the max() keeps any longer buffered interval
+    # that extends past midnight.
+    query_until_local = max(query_until_local, evening_start_local + timedelta(days=1))
     rows = get_active_allocations_overlapping(
         db,
         restaurant.id,

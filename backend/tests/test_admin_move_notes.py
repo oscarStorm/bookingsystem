@@ -320,6 +320,131 @@ def test_move_requires_auth(client, seeded):
     assert client.post(f"/api/admin/reservations/{r.id}/move", json={"table_ids": [2]}).status_code == 401
 
 
+# --------------------------- evening coverage of late staff reservations
+
+
+def _late_override_restaurant(db_session, with_mover=True):
+    """60-min duration / 15-min buffer; table 1 has reservations at 17:30 and
+    20:50 (the latter an approved staff override past the last online slot),
+    table 2 is free. Mover sits at 18:45 on table 2."""
+    from conftest import make_restaurant
+
+    restaurant = make_restaurant(
+        db_session, [(1, 4, None, 10), (2, 4, None, 20)], duration_minutes=60, buffer_minutes=15
+    )
+    make_staff(db_session, restaurant.id)
+    evening = next_weekday(1)
+    make_reservation(
+        db_session, [1], local(evening, time(17, 30)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,
+    )
+    make_reservation(
+        db_session, [1], local(evening, time(20, 50)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,  # staff override, past last slot
+    )
+    mover = None
+    if with_mover:
+        mover = make_reservation(
+            db_session, [2], local(evening, time(18, 45)), duration_minutes=60,
+            buffer_minutes=15, restaurant_id=restaurant.id,
+        )
+    return restaurant, evening, mover
+
+
+def test_move_rejected_when_late_staff_reservation_puts_target_at_seating_limit(
+    client, db_session
+):
+    # table 1 already has TWO seatings this evening (17:30 + the 20:50
+    # override); moving the 18:45 reservation onto it would make three
+    restaurant, evening, mover = _late_override_restaurant(db_session)
+    login(client)
+    response = client.post(f"/api/admin/reservations/{mover.id}/move", json={"table_ids": [1]})
+    assert response.status_code == 400
+    assert allocation_table_ids(db_session, mover.id) == {2}  # unchanged
+
+
+def test_staff_create_prefers_compliant_table_despite_late_staff_reservation(
+    client, db_session
+):
+    # table 1 is at its seating limit (17:30 + 20:50 override); table 2 is
+    # free — a standard 18:45 booking for two must get table 2, no override
+    restaurant, evening, _mover = _late_override_restaurant(db_session, with_mover=False)
+    login(client)
+    payload = {
+        "source": "phone",
+        "starts_at": local(evening, time(18, 45)).isoformat(),
+        "party_size": 2,
+        "name": "Phone Customer",
+        "email": "phone@example.com",
+        "phone": "+45 98 76 54 32",
+    }
+    response = client.post("/api/admin/reservations", json=payload)
+    assert response.status_code == 201
+    assert response.json()["override_reason"] is None
+    assert [t["table_number"] for t in response.json()["tables"]] == [2]
+
+
+def test_move_rollback_preserves_original_allocation_on_constraint_failure(
+    client, db_session, db_engine, monkeypatch
+):
+    # mover sits on table 1 at 18:45; a blocker occupies table 2 for the exact
+    # same protected interval. We hide table 2's intervals from the service's
+    # evening context (simulating a missed read) so the pre-check passes and
+    # the EXCLUDE constraint fires when the replacement rows are inserted —
+    # the rollback must leave the original allocation intact.
+    import app.services.admin as admin_mod
+    from conftest import make_restaurant
+    from sqlalchemy.orm import Session
+
+    restaurant = make_restaurant(
+        db_session, [(1, 4, None, 10), (2, 4, None, 20)], duration_minutes=60, buffer_minutes=15
+    )
+    make_staff(db_session, restaurant.id)
+    tables = table_ids(db_session, restaurant.id)
+    evening = next_weekday(1)
+    mover = make_reservation(
+        db_session, [tables[1]], local(evening, time(18, 45)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,
+    )
+    blocker = make_reservation(
+        db_session, [tables[2]], local(evening, time(18, 45)), duration_minutes=60,
+        buffer_minutes=15, restaurant_id=restaurant.id,
+    )
+
+    real_load = admin_mod.load_evening_context
+
+    def blinded_load(db, restaurant_, rules, evening_, today=None):
+        ctx = real_load(db, restaurant_, rules, evening_, today=today)
+        if ctx is not None:
+            ctx.protected_by_table.pop(tables[2], None)  # hide the blocker's interval
+        return ctx
+
+    monkeypatch.setattr(admin_mod, "load_evening_context", blinded_load)
+
+    login(client)
+    response = client.post(
+        f"/api/admin/reservations/{mover.id}/move", json={"table_ids": [tables[2]]}
+    )
+    assert response.status_code == 409  # EXCLUDE violation at commit -> 409
+
+    # independent session: the original allocation is intact and active
+    with Session(bind=db_engine) as s:
+        rows = s.scalars(
+            select(ReservationTableAllocation).where(
+                ReservationTableAllocation.reservation_id == mover.id
+            )
+        ).all()
+        assert [r.table_id for r in rows] == [tables[1]]  # still on table 1
+        assert all(r.is_active for r in rows)
+        blocker_rows = s.scalars(
+            select(ReservationTableAllocation).where(
+                ReservationTableAllocation.reservation_id == blocker.id
+            )
+        ).all()
+        assert [r.table_id for r in blocker_rows] == [tables[2]]
+        assert all(r.is_active for r in blocker_rows)
+
+
 # ------------------------------------------------------------------ notes
 
 

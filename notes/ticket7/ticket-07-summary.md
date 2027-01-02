@@ -26,8 +26,25 @@
 - `DELETE /api/admin/notes/{note_id}` → 204
 - Notes are staff-visible only and **never affect availability or capacity**
   (nothing in the availability/allocator path reads them — tested: identical
-  bookable slots with notes present). Expired notes are listed until the
-  ticket-09 retention job deletes them.
+  bookable slots with notes present).
+- **Expired notes**: an expired note (`expires_at` in the past) **remains
+  visible in the list** until the ticket-09 retention job deletes it. This
+  is the documented current behavior; any change to that policy is a separate
+  decision (ticket 09), not implemented here.
+
+## Hardening round (independent review findings, fixed + regression-tested)
+
+1. **Evening coverage**: `load_evening_context()` now queries active
+   allocations until `max(last slot + duration + buffer, next local midnight)`.
+   Previously a late staff override (e.g. 20:50 with 60-min duration) was
+   invisible, so a move onto a table already at its two-seating limit
+   succeeded (three seatings) and staff create could pick an at-cap table
+   over a compliant one. Both reproduced scenarios now return the correct
+   table/rejection (tests fail without the fix — verified).
+2. **Rollback coverage**: deterministic test forcing an EXCLUDE violation
+   when the replacement allocation rows are inserted after the originals
+   were deleted+flushed — verifies via an independent session that the
+   original allocation remains intact and active after the rollback.
 
 All endpoints require a staff session (401 otherwise).
 
@@ -38,13 +55,14 @@ All endpoints require a staff session (401 otherwise).
 
 ## Testing
 
-- 13 new HTTP seam tests (`test_admin_move_notes.py`): move preserves
+- 16 new HTTP seam tests (`test_admin_move_notes.py`): move preserves
   identity + changes only allocations, enclave-combination move, locked /
   started / cancelled / unknown rejections, invalid targets, conflict 409,
-  max-seatings rejection, restaurant scoping, 401; notes create/list/delete
-  with and without expiry, past-expiry 400, scoping, 401, availability
-  unaffected.
-- Full suite: **186 passed, 1 skipped**; `mypy app` clean (41 files).
+  max-seatings rejection, restaurant scoping, 401, late-override evening
+  coverage (move + staff create), rollback-on-constraint-failure; notes
+  create/list/delete with and without expiry, past-expiry 400, scoping, 401,
+  availability unaffected.
+- Full suite: **189 passed, 1 skipped**; `mypy app` clean (41 files).
 - Live smoke test on a disposable seeded DB: login → create reservation →
   move to table 1 → note create/list → unauthenticated 401.
 

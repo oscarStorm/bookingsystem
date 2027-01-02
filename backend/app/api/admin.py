@@ -34,6 +34,7 @@ from app.services.availability import RestaurantNotConfiguredError
 from app.services.booking import BookingValidationError, ReservationNotFoundError, SlotConflictError
 from app.services.tables import (
     NoteNotFoundError,
+    TableNoteInfo,
     TableNotFoundError,
     create_note,
     delete_note,
@@ -43,7 +44,7 @@ from app.services.tables import (
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
-def to_note_response(n) -> TableNoteResponse:
+def to_note_response(n: TableNoteInfo) -> TableNoteResponse:
     """Map the service-level table note onto the HTTP response DTO."""
     return TableNoteResponse(
         id=n.id,
