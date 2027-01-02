@@ -4,8 +4,8 @@
 
 **Blocked by:** 04.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] After a successful online booking, one email is sent post-commit and email_sent_at is set; a resend attempt is a no-op
-- [ ] Simulated email failure: booking still returns 201 and the link is still shown on screen
-- [ ] Email body contains reservation details + manage link and no customer-note content
+- [x] After a successful online booking, one email is sent post-commit and email_sent_at is set; a resend attempt is a no-op
+- [x] Simulated email failure: booking still returns 201 and the link is still shown on screen
+- [x] Email body contains reservation details + manage link and no customer-note content

@@ -194,6 +194,18 @@ def test_no_api_key_means_no_email_but_booking_works(client, seeded):
     ) is None
 
 
+def test_email_html_escapes_customer_name(client, seeded, sent_emails):
+    evening = next_weekday(1)
+    payload = booking_payload(seeded, evening, name="<script>alert(1)</script>")
+    response = client.post("/api/reservations", json=payload)
+    assert response.status_code == 201
+    assert len(sent_emails) == 1
+    mail = sent_emails[0]
+    assert "<script>" not in mail["html"]
+    assert "&lt;script&gt;" in mail["html"]
+    assert "<script>" in mail["text"]  # plain-text body is safe as-is
+
+
 def test_staff_created_reservation_gets_no_email(client, seeded, sent_emails):
     evening = next_weekday(1)
     client.post("/api/auth/login", json={"email": "admin@demo-restaurant.example", "password": ADMIN_PASSWORD})

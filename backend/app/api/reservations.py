@@ -2,6 +2,7 @@
 manage-token cancellation endpoints. All real work happens in the service
 layer — the API only does HTTP (params -> service -> DTO -> response)."""
 
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -30,6 +31,8 @@ from app.services.booking import (
 )
 
 router = APIRouter(prefix="/api", tags=["reservations"])
+
+logger = logging.getLogger(__name__)
 
 
 def to_response(result: ReservationResult) -> ReservationResponse:
@@ -87,14 +90,15 @@ def post_reservation(
                 detail=str(exc), alternative_slots=exc.alternative_slots
             ).model_dump(mode="json"),
         )
-    # Post-commit confirmation email (online reservations only). Never blocks:
-    # any failure leaves the booking valid and the link is still returned.
-    if result.manage_token is not None:
-        base_url = get_settings().public_base_url or str(request.base_url)
-        try:
-            send_confirmation_if_due(db, result.id, base_url)
-        except Exception:
-            pass  # ADR-0008: email problems must never fail the booking
+    # Post-commit confirmation email (ADR-0008). The service decides whether
+    # anything is due (online reservations with a manage token, not yet sent)
+    # and never raises for email problems: any failure leaves the booking valid
+    # and the link is still returned.
+    base_url = get_settings().public_base_url or str(request.base_url)
+    try:
+        send_confirmation_if_due(db, result.id, base_url)
+    except Exception:
+        logger.exception("Confirmation email step failed for reservation %s", result.id)
     return to_response(result)
 
 

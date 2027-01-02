@@ -13,6 +13,8 @@ reservation, sent via Resend AFTER the booking transaction has committed.
 - Without RESEND_API_KEY (local dev default) sending is disabled.
 """
 
+import html
+import logging
 import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -22,11 +24,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.models import Reservation
+from app.models import Customer, Reservation
 from app.repositories.reservation_repository import get_allocations_for_reservation
 from app.repositories.restaurant_repository import get_restaurant_by_id
 
 RESEND_API_URL = "https://api.resend.com/emails"
+
+logger = logging.getLogger(__name__)
 
 
 def _email_payload(
@@ -66,16 +70,19 @@ def _email_payload(
         f"To cancel, open this link:\n{link}\n\n"
         f"We look forward to seeing you!\n"
     )
-    html = (
-        f"<p>Hello {customer_name},</p>"
-        f"<p>Your reservation at <strong>{restaurant.name}</strong> is confirmed:</p>"
+    safe_name = html.escape(customer_name)
+    safe_restaurant = html.escape(restaurant.name)
+    safe_link = html.escape(link, quote=True)
+    html_body = (
+        f"<p>Hello {safe_name},</p>"
+        f"<p>Your reservation at <strong>{safe_restaurant}</strong> is confirmed:</p>"
         f"<ul>"
         f"<li>Date: {local_start:%A %d %B %Y}</li>"
         f"<li>Time: {local_start:%H:%M} – {local_end:%H:%M} ({restaurant.timezone})</li>"
         f"<li>Party size: {party_size}</li>"
         f"<li>Table(s): {table_list}</li>"
         f"</ul>"
-        f"<p>To cancel, open this link:<br><a href=\"{link}\">{link}</a></p>"
+        f"<p>To cancel, open this link:<br><a href=\"{safe_link}\">{safe_link}</a></p>"
         f"<p>We look forward to seeing you!</p>"
     )
     return {
@@ -83,7 +90,7 @@ def _email_payload(
         "to": [customer_email],
         "subject": subject,
         "text": text,
-        "html": html,
+        "html": html_body,
     }
 
 
@@ -113,13 +120,14 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
     if restaurant is None or row.customer_id is None:
         db.rollback()
         return False
-    from app.models import Customer
-
     customer = db.get(Customer, row.customer_id)
     if customer is None:
         db.rollback()
         return False
 
+    # The row lock is held across the provider call on purpose: it is what
+    # makes the send exactly-once (concurrent senders serialize, then see
+    # email_sent_at set and no-op).
     payload = _email_payload(
         db,
         restaurant,
@@ -141,6 +149,7 @@ def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) ->
         )
         response.raise_for_status()
     except Exception:
+        logger.exception("Confirmation email to %s failed; booking %s stays valid", customer.email, reservation_id)
         db.rollback()  # provider failure: booking stays valid, nothing recorded
         return False
     row.email_sent_at = datetime.now(timezone.utc)
