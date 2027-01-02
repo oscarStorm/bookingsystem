@@ -29,8 +29,16 @@ class Settings(BaseSettings):
     # Secret used to sign the staff session cookie
     secret_key: str
 
-    # Resend API key for the single confirmation email (optional in dev)
+    # Resend API key for the single confirmation email (optional in dev;
+    # without it, emails are skipped and reservations still succeed)
     resend_api_key: str | None = None
+
+    # Sender address for the confirmation email (Resend-verified domain in prod)
+    resend_from_email: str = "Restaurant <onboarding@resend.dev>"
+
+    # Public base URL used to build the cancellation link in emails
+    # (e.g. https://bookingsystem.onrender.com). Defaults to the request's base URL.
+    public_base_url: str | None = None
 
     # Password for the seeded admin staff account (consumed by the seed script)
     seed_admin_password: str | None = None

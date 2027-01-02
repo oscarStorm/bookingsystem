@@ -1,0 +1,148 @@
+"""Confirmation email (ticket 08, ADR-0008): exactly one email per online
+reservation, sent via Resend AFTER the booking transaction has committed.
+
+- The API key comes from env vars only (RESEND_API_KEY), never from git.
+- `email_sent_at` records provider acceptance; the row is locked FOR UPDATE
+  and re-checked, so a resend attempt is a no-op and concurrent sends cannot
+  send twice.
+- Email failure never blocks or invalidates the booking: the provider call is
+  wrapped, and on any failure the send transaction is rolled back and False
+  is returned. The on-screen confirmation shows the cancellation link regardless.
+- The email contains the reservation details and the manage-token cancellation
+  link — never the customer note (no allergy or other sensitive content).
+- Without RESEND_API_KEY (local dev default) sending is disabled.
+"""
+
+import uuid
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config.settings import get_settings
+from app.models import Reservation
+from app.repositories.reservation_repository import get_allocations_for_reservation
+from app.repositories.restaurant_repository import get_restaurant_by_id
+
+RESEND_API_URL = "https://api.resend.com/emails"
+
+
+def _email_payload(
+    db: Session,
+    restaurant,
+    *,
+    reservation_id: int,
+    starts_at: datetime,
+    ends_at: datetime,
+    party_size: int,
+    manage_token: uuid.UUID,
+    customer_email: str,
+    customer_name: str,
+    base_url: str,
+) -> dict:
+    """Build the Resend API payload. The customer note is deliberately never
+    included — emails must not carry allergy or other sensitive note content."""
+    link = f"{base_url.rstrip('/')}/api/reservations/cancel/{manage_token}"
+    tz = ZoneInfo(restaurant.timezone)
+    local_start = starts_at.astimezone(tz)
+    local_end = ends_at.astimezone(tz)
+    table_list = (
+        ", ".join(
+            f"table {table.table_number}"
+            for _allocation, table in get_allocations_for_reservation(db, reservation_id)
+        )
+        or "—"
+    )
+    subject = f"Reservation confirmed — {restaurant.name}"
+    text = (
+        f"Hello {customer_name},\n\n"
+        f"Your reservation at {restaurant.name} is confirmed:\n\n"
+        f"  Date:       {local_start:%A %d %B %Y}\n"
+        f"  Time:       {local_start:%H:%M} – {local_end:%H:%M} ({restaurant.timezone})\n"
+        f"  Party size: {party_size}\n"
+        f"  Table(s):   {table_list}\n\n"
+        f"To cancel, open this link:\n{link}\n\n"
+        f"We look forward to seeing you!\n"
+    )
+    html = (
+        f"<p>Hello {customer_name},</p>"
+        f"<p>Your reservation at <strong>{restaurant.name}</strong> is confirmed:</p>"
+        f"<ul>"
+        f"<li>Date: {local_start:%A %d %B %Y}</li>"
+        f"<li>Time: {local_start:%H:%M} – {local_end:%H:%M} ({restaurant.timezone})</li>"
+        f"<li>Party size: {party_size}</li>"
+        f"<li>Table(s): {table_list}</li>"
+        f"</ul>"
+        f"<p>To cancel, open this link:<br><a href=\"{link}\">{link}</a></p>"
+        f"<p>We look forward to seeing you!</p>"
+    )
+    return {
+        "from": get_settings().resend_from_email,
+        "to": [customer_email],
+        "subject": subject,
+        "text": text,
+        "html": html,
+    }
+
+
+def send_confirmation_if_due(db: Session, reservation_id: int, base_url: str) -> bool:
+    """Send the single confirmation email for an online reservation, after
+    its booking transaction committed. Returns True when the provider accepted
+    an email now; False when skipped (no manage token, not active, already sent,
+    no API key) or when sending failed. Never raises for email/provider issues
+    and never invalidates the reservation."""
+    row = db.scalar(
+        select(Reservation)
+        .where(Reservation.id == reservation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        return False
+    if row.manage_token is None or row.status != "active" or row.email_sent_at is not None:
+        db.rollback()  # release the lock; nothing to do (staff bookings have no token)
+        return False
+    settings = get_settings()
+    if not settings.resend_api_key:
+        db.rollback()
+        return False  # email disabled (local dev default)
+
+    restaurant = get_restaurant_by_id(db, row.restaurant_id)
+    if restaurant is None or row.customer_id is None:
+        db.rollback()
+        return False
+    from app.models import Customer
+
+    customer = db.get(Customer, row.customer_id)
+    if customer is None:
+        db.rollback()
+        return False
+
+    payload = _email_payload(
+        db,
+        restaurant,
+        reservation_id=row.id,
+        starts_at=row.starts_at,
+        ends_at=row.ends_at,
+        party_size=row.party_size,
+        manage_token=row.manage_token,
+        customer_email=customer.email,
+        customer_name=customer.name,
+        base_url=base_url,
+    )
+    try:
+        response = httpx.post(
+            RESEND_API_URL,
+            headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+            json=payload,
+            timeout=10.0,
+        )
+        response.raise_for_status()
+    except Exception:
+        db.rollback()  # provider failure: booking stays valid, nothing recorded
+        return False
+    row.email_sent_at = datetime.now(timezone.utc)
+    db.commit()
+    return True

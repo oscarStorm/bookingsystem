@@ -4,11 +4,13 @@ layer — the API only does HTTP (params -> service -> DTO -> response)."""
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.config.settings import get_settings
 from app.database.session import get_db
+from app.services.email import send_confirmation_if_due
 from app.schemas.reservation import (
     AllocatedTable,
     ConflictResponse,
@@ -55,12 +57,15 @@ def to_response(result: ReservationResult) -> ReservationResponse:
 
 
 @router.post("/reservations", status_code=201, response_model=ReservationResponse)
-def post_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
+def post_reservation(
+    payload: ReservationCreate, request: Request, db: Session = Depends(get_db)
+):
     """Create an online reservation: 201 with the reservation, its tables and
     the manage-token cancellation link; 400 on invalid input (bad email, party
     size out of range, note too long, unbookable slot, party above the online
     maximum -> contact-the-restaurant message); 409 with alternative slots on
-    conflict."""
+    conflict. After the commit, the single confirmation email is sent
+    (ADR-0008) — email failure never changes the 201 or hides the link."""
     try:
         result = create_reservation(
             db,
@@ -82,6 +87,14 @@ def post_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
                 detail=str(exc), alternative_slots=exc.alternative_slots
             ).model_dump(mode="json"),
         )
+    # Post-commit confirmation email (online reservations only). Never blocks:
+    # any failure leaves the booking valid and the link is still returned.
+    if result.manage_token is not None:
+        base_url = get_settings().public_base_url or str(request.base_url)
+        try:
+            send_confirmation_if_due(db, result.id, base_url)
+        except Exception:
+            pass  # ADR-0008: email problems must never fail the booking
     return to_response(result)
 
 
