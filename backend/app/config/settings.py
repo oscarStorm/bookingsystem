@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     # Password for the seeded admin staff account (consumed by the seed script)
     seed_admin_password: str | None = None
 
+    # Public venue contact details shown in the customer SPA (ticket 10),
+    # served via GET /api/venue. Optional; unset fields are hidden by the SPA.
+    venue_address: str | None = None
+    venue_phone: str | None = None
+    venue_email: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -1,0 +1,123 @@
+/* Jubilee design tokens (Figma 01 Foundations) */
+@import '@fontsource/bodoni-moda/400.css';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/700.css';
+
+:root {
+  --ink: #10382d;
+  --paper: #f8f8f2;
+  --sage: #e5ebe3;
+  --summary: #edf2eb;
+  --white: #ffffff;
+  --line: #daded6;
+  --input-line: #728b7d;
+  --focus: #006aaf;
+  --warning: #fff1dc;
+  --warning-text: #733704;
+  --error: #982414;
+  --danger: #912e1d;
+  --font-identity: 'Bodoni Moda', serif;
+  --font-ui: 'Inter', sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+/* Visible keyboard focus everywhere: 3px Focus stroke with 3px white separation */
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+h1, h2, h3 { font-family: var(--font-identity); font-weight: 400; margin: 0; }
+
+button { font-family: var(--font-ui); cursor: pointer; }
+
+/* All text links have a 44px minimum hit height */
+a { color: inherit; display: inline-flex; align-items: center; min-height: 44px; }
+
+/* Action buttons (Figma 02: Action / Book, Action / Form) */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 24px;
+  border-radius: 30px;
+  border: 1px solid transparent;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 20px;
+  text-decoration: none;
+}
+.btn svg { width: 21px; height: 21px; }
+.btn-primary { background: var(--ink); color: var(--white); border-color: var(--ink); }
+.btn-secondary { background: var(--white); color: var(--ink); border-color: var(--ink); }
+.btn-danger { background: var(--danger); color: var(--white); border-color: var(--danger); }
+.btn:disabled { opacity: 0.6; cursor: default; }
+.btn-book { width: 205px; height: 58px; border-radius: 40px; font-size: 18px; line-height: 24px; }
+@media (min-width: 900px) { .btn-book { width: 218px; } }
+
+/* Form fields (Figma 02: Field) */
+.field { display: flex; flex-direction: column; gap: 10px; }
+.field > label, .field-label {
+  font-weight: 700; font-size: 15px; line-height: 20px;
+}
+.field input, .field select, .field textarea {
+  min-height: 52px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--input-line);
+  background: var(--white);
+  font: inherit;
+  color: var(--ink);
+  width: 100%;
+}
+.field textarea { min-height: 90px; resize: vertical; }
+.field [aria-invalid='true'] { border: 2px solid var(--error); }
+.field .error-text { color: var(--error); font-size: 14px; line-height: 20px; }
+.field .hint { color: var(--ink); opacity: 0.75; font-size: 14px; line-height: 20px; }
+
+/* Notice (Figma 02: Notice) — warning colors for messages */
+.notice {
+  background: var(--warning);
+  color: var(--warning-text);
+  padding: 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.notice .btn { margin-top: 10px; }
+
+/* Reservation summary (Figma 02: Reservation / Summary) */
+.summary {
+  background: var(--summary);
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 15px;
+  line-height: 23px;
+}
+.summary .caption { display: block; }
+
+.busy {
+  display: inline-block;
+  width: 16px; height: 16px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  vertical-align: -3px;
+  margin-right: 8px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

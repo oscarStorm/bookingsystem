@@ -89,7 +89,7 @@ def test_online_reservation_sends_one_email_and_sets_email_sent_at(client, seede
     assert response.status_code == 201
     body = response.json()
     # on-screen confirmation always shows the cancellation link
-    assert body["cancellation_link"].endswith(f"/api/reservations/cancel/{body['manage_token']}")
+    assert body["cancellation_link"].endswith(f"/cancel/{body['manage_token']}")
 
     # exactly one email, post-commit, and email_sent_at recorded
     assert len(sent_emails) == 1
@@ -101,7 +101,7 @@ def test_online_reservation_sends_one_email_and_sets_email_sent_at(client, seede
     assert mail["to"] == ["jane@example.com"]
     # reservation details + cancellation link are in the body
     assert "Demo Restaurant" in mail["subject"]
-    link = f"http://testserver/api/reservations/cancel/{body['manage_token']}"
+    link = f"http://testserver/cancel/{body['manage_token']}"
     assert link in mail["text"] and link in mail["html"]
     assert "Jane Doe" in mail["text"]
     assert "Party size: 2" in mail["text"]
@@ -322,7 +322,7 @@ def test_production_uses_configured_https_public_base_url(client, seeded, monkey
     assert len(provider.requests) == 1
     mail = provider.requests[0][1]
     # the link uses the trusted configured base, not the incoming request host
-    assert f"https://demo.example.com/api/reservations/cancel/{token}" in mail["text"]
+    assert f"https://demo.example.com/cancel/{token}" in mail["text"]
     assert "testserver" not in mail["text"] and "testserver" not in mail["html"]
     assert seeded.scalar(select(Reservation.email_sent_at).where(Reservation.id == rid)) is not None
 

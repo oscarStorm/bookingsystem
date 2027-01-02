@@ -11,21 +11,28 @@ volume. All entry points are shell scripts in `scripts/`.
 
 ```
 your machine
-├── FastAPI        backend/.venv, uvicorn --reload on 127.0.0.1:8000
+├── FastAPI        backend/.venv, uvicorn --reload on 127.0.0.1:8000 — also serves
+│                  the compiled customer SPA from frontend/dist on the same port
+├── Svelte SPA     frontend/ (Vite): dev server on 127.0.0.1:5173 with /api proxied
+│                  to FastAPI, or production build served by FastAPI same-origin
 ├── Docker Compose └── PostgreSQL 16 (postgres:16) on 127.0.0.1:$POSTGRES_PORT
 │                     persistent volume: bookingsystem_pgdata
-└── scripts/       db-start/stop/seed/psql/export/restore, api-start/stop/availability
+└── scripts/       db-*, api-*, frontend-*, retention-run.sh
 ```
 
 ### Prerequisites
 
 - Docker Engine + Compose plugin, with your user in the `docker` group
   (`docker ps` must work without sudo).
-- Python 3.12+ (`python3`), `curl`, `git`.
+- Python 3.12+ (`python3`), Node.js 20+ (`node`, `npm`), `curl`, `git`.
 - One-time dependency install for the backend:
   ```bash
   python3 -m venv backend/.venv
   backend/.venv/bin/pip install -r backend/requirements.txt
+  ```
+- One-time dependency install for the frontend (uses the committed lockfile):
+  ```bash
+  cd frontend && npm ci && cd ..
   ```
 - Create the gitignored root `.env` from the template and set a seed admin
   password:
@@ -37,14 +44,28 @@ your machine
 ### Everyday workflow
 
 ```bash
-./scripts/db-start.sh          # start PostgreSQL (Docker), wait healthy, migrate
-./scripts/db-seed.sh           # migrate + seed demo data (idempotent — run twice, no dupes)
-./scripts/api-start.sh         # start FastAPI with hot reload on 127.0.0.1:8000
-./scripts/api-availability.sh  # query the availability endpoint (defaults: next Tuesday, party 4)
+./scripts/db-start.sh            # start PostgreSQL (Docker), wait healthy, migrate
+./scripts/db-seed.sh             # migrate + seed demo data (idempotent — run twice, no dupes)
+./scripts/api-start.sh           # start FastAPI with hot reload on 127.0.0.1:8000
+./scripts/frontend-start.sh      # start the SPA dev server on 127.0.0.1:5173 (proxies /api)
+./scripts/api-availability.sh    # query the availability endpoint (defaults: next Tuesday, party 4)
+# open http://127.0.0.1:5173/ for the customer booking UI (hot reload)
+# or build once and open http://127.0.0.1:8000/ (FastAPI serves frontend/dist):
+#   cd frontend && npm run build
 
-./scripts/api-stop.sh          # stop FastAPI (and its reloader)
-./scripts/db-stop.sh           # stop PostgreSQL — data persists in the volume
+./scripts/frontend-stop.sh       # stop the Vite dev server
+./scripts/api-stop.sh            # stop FastAPI (and its reloader)
+./scripts/db-stop.sh             # stop PostgreSQL — data persists in the volume
 ```
+
+The customer flow (poster → date/party/slot → details → confirmation with
+cancellation link → self-cancel via `/cancel/{manage_token}`) is served by the
+SPA in both modes: Vite with an `/api` proxy in development, FastAPI
+`StaticFiles` + SPA fallback in production. Deep links such as
+`/cancel/{token}` survive refresh because non-API GET paths serve
+`frontend/dist/index.html`; unknown `/api` paths keep JSON 404s. In
+production (`ENVIRONMENT=production`) the app refuses to start without a
+built `frontend/dist`.
 
 Browse the database from your terminal:
 
@@ -59,7 +80,10 @@ Browse the database from your terminal:
 Everything comes from the gitignored root `.env` (see `.env.example`):
 `POSTGRES_PORT/USER/PASSWORD/DB/HOST`, `DATABASE_URL`, `SECRET_KEY`,
 `SEED_ADMIN_PASSWORD`, optional `RESEND_API_KEY` (without it, emails are
-skipped locally), `ENVIRONMENT` (development|test|production).
+skipped locally), `ENVIRONMENT` (development|test|production),
+`API_PORT`, `FRONTEND_PORT`, and optional `VENUE_ADDRESS` / `VENUE_PHONE` /
+`VENUE_EMAIL` (public contact details shown in the customer SPA via
+`GET /api/venue`; unset fields are hidden).
 Secrets are never committed; production values live in the Render dashboard.
 
 ### Retention job (90-day anonymization)
@@ -98,6 +122,12 @@ DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5432/testdb .venv/
 ```
 
 CI runs the same suite against a `postgres:16` service on port 5433.
+
+Frontend unit tests (vitest) run with:
+
+```bash
+cd frontend && npm test
+```
 
 ### Migrating an existing `.pg/` database
 

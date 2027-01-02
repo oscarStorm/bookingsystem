@@ -78,7 +78,9 @@ def _email_payload(
     """Build the Resend API payload. Deliberately excludes the customer note
     (sensitive content) and all table/allocation details (reassignment may change
     them after confirmation)."""
-    link = f"{base_url.rstrip('/')}/api/reservations/cancel/{manage_token}"
+    # Customer-facing self-cancel page of the SPA (ticket 10); the page calls
+    # GET/POST /api/reservations/cancel/{token} with the manage token.
+    link = f"{base_url.rstrip('/')}/cancel/{manage_token}"
     tz = ZoneInfo(restaurant.timezone)
     local_start = starts_at.astimezone(tz)
     local_end = ends_at.astimezone(tz)
