@@ -62,6 +62,21 @@ Everything comes from the gitignored root `.env` (see `.env.example`):
 skipped locally), `ENVIRONMENT` (development|test|production).
 Secrets are never committed; production values live in the Render dashboard.
 
+### Retention job (90-day anonymization)
+
+Reservations are anonymized 90 days after cancellation (or 90 days after the
+reservation date when never cancelled): the customer reference, customer
+note and manage token are cleared, `anonymized_at` is stamped and the
+dedicated customer row is deleted in one transaction; the reservation row is
+kept for statistics. Expired table notes are deleted in the same run
+(ADR-0009). The job is idempotent.
+
+```bash
+./scripts/retention-run.sh     # local: runs against the Compose database only
+# production / cron / Render scheduled job (uses the server's DATABASE_URL):
+#   cd backend && python -m scripts.retention
+```
+
 ### Seed safeguards
 
 `scripts/db-seed.sh` refuses to run when `ENVIRONMENT=production`, when
