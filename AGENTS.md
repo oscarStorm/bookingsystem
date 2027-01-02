@@ -14,6 +14,12 @@ Single-context layout: one `GLOSSARY.md` at the repo root plus `docs/adr/`. See 
 
 The agent handles Git and GitHub for each `/implement` request, including when the user starts on `main`. Never commit directly to `main`.
 
+### Preserve Git history
+
+- Address review findings and CI failures with new commits on the existing ticket branch. Push normally to update the same PR.
+- Get explicit user approval for the specific operation and target before force-pushing (including `--force-with-lease`), rewriting published history (including amend or rebase), or running destructive Git operations that discard work or delete branches.
+- Tool auto-approval and permission to merge a PR do not authorize those operations. If a normal push is rejected, fetch and inspect the divergence before proceeding. Preserve both local and remote work.
+
 ### Before editing
 
 1. Read the requested ticket, state its number and title, and check its dependencies. If it is blocked, report the blockers and wait.
