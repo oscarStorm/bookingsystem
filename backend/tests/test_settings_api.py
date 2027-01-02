@@ -478,6 +478,55 @@ def test_kitchen_cutoff_after_closing_rejected_next_day_closing_kept(client, see
     assert response.json()["close_time"] == "00:00:00"
 
 
+def test_kitchen_cutoff_compared_at_full_second_precision(client, seeded):
+    """The cutoff-vs-closing comparison includes seconds: a 19:00:30 kitchen
+    cutoff is later than a 19:00:00 closing and must be rejected; an exact
+    match is allowed; rejected updates leave the saved hours unchanged."""
+    login(client)
+    original = client.get("/api/admin/settings/opening-hours").json()[1]
+    assert (original["open_time"], original["kitchen_close_time"], original["close_time"]) == (
+        "17:30:00",
+        "21:00:00",
+        "00:00:00",
+    )
+
+    # 30 seconds past closing -> 400 (minute truncation would have allowed it)
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:00:00", "kitchen_close_time": "19:00:30", "close_time": "19:00:00"},
+    )
+    assert response.status_code == 400
+    assert "close_time" in response.json()["detail"]
+
+    # exact cutoff == closing match -> allowed (only "later than" is rejected)
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:00:00", "kitchen_close_time": "19:00:00", "close_time": "19:00:00"},
+    )
+    assert response.status_code == 200
+
+    # restore the seeded next-day-midnight closing (valid under ADR-0004)
+    response = client.put(
+        "/api/admin/settings/opening-hours/1",
+        json={"open_time": "17:00:00", "kitchen_close_time": "21:00:00", "close_time": "00:00:00"},
+    )
+    assert response.status_code == 200
+    assert response.json()["close_time"] == "00:00:00"
+
+    # a rejected update leaves the saved hours unchanged
+    response = client.put(
+        "/api/admin/settings/opening-hours/2",
+        json={"open_time": "17:30:00", "kitchen_close_time": "23:59:59", "close_time": "22:00:00"},
+    )
+    assert response.status_code == 400
+    day2 = client.get("/api/admin/settings/opening-hours").json()[2]
+    assert (day2["open_time"], day2["kitchen_close_time"], day2["close_time"]) == (
+        "17:30:00",
+        "21:00:00",
+        "00:00:00",
+    )
+
+
 # --- restaurant scoping ----------------------------------------------------------
 
 

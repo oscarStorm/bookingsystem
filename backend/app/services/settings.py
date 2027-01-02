@@ -72,8 +72,13 @@ def _require_local_time(value: time, field: str) -> time:
     return value
 
 
-def _minutes(t: time) -> int:
-    return t.hour * 60 + t.minute
+def _day_seconds(t: time) -> float:
+    """Full-precision seconds since local midnight, including seconds and
+    microseconds (a 19:00:30 cutoff must not compare equal to a 19:00:00 close)."""
+    return t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000
+
+
+DAY_SECONDS = 24 * 3600
 
 
 class SettingsNotFoundError(Exception):
@@ -333,12 +338,14 @@ def set_opening_hours(
         raise BookingValidationError(
             "open_time must be strictly before kitchen_close_time"
         )
-    # The kitchen must close by restaurant closing. close_time <= open_time
-    # means closing on the FOLLOWING day (ADR-0004), so compare in minutes
-    # since opening: a next-day 00:00 close is 1440 minutes after opening.
-    close_minutes = _minutes(close_time)
-    close_abs = close_minutes + 1440 if close_minutes <= _minutes(open_time) else close_minutes
-    if _minutes(kitchen_close_time) > close_abs:
+    # The kitchen must close by restaurant closing, compared at full precision
+    # (seconds and microseconds included). ADR-0004's next-day rule uses the
+    # complete times: close_time <= open_time means closing on the FOLLOWING
+    # day, so a next-day 00:00 close is a full day after opening.
+    open_s = _day_seconds(open_time)
+    close_s = _day_seconds(close_time)
+    close_abs = close_s + DAY_SECONDS if close_s <= open_s else close_s
+    if _day_seconds(kitchen_close_time) > close_abs:
         raise BookingValidationError(
             "kitchen_close_time must not be later than close_time "
             "(with next-day closing, 00:00 = midnight after opening)"

@@ -54,13 +54,15 @@ deactivating a table likewise change availability.
   400 across booking rules and opening hours (schema validator + service
   backstop); saved settings stay intact.
 - **Kitchen cutoff vs closing**: `kitchen_close_time` later than `close_time`
-  rejected (400), comparing in minutes-since-opening so next-day closing
-  (00:00, ADR-0004) is preserved — 17:00/21:00/19:00 rejected, 17:00/21:00/00:00
-  accepted.
+  rejected (400), compared at full precision (seconds/microseconds included)
+  with ADR-0004's complete `close_time <= open_time` next-day rule — a
+  19:00:30 cutoff vs 19:00:00 closing is rejected, an exact match is allowed,
+  and next-day midnight closing (17:00/21:00/00:00) stays valid; rejected
+  updates leave the saved hours unchanged.
 
 ## Testing
 
-`backend/tests/test_settings_api.py` (22 tests): 401 on every endpoint without
+`backend/tests/test_settings_api.py` (23 tests): 401 on every endpoint without
 a session; seed values returned; rule-change → availability proof; invalid
 rules/hours rejected with 400 (incl. open ≥ kitchen close); next-day closing
 allowed; table CRUD + duplicate number + unknown enclave; shrink-below-
